@@ -24,7 +24,7 @@ The hosted server runs at `https://mcp-dashboard.influencers.club/mcp` and signs
 **Requirements:** an [Influencers Club](https://influencers.club) account with API credits. Discovery and enrichment tools consume credits (costs are listed on every tool and in the tables below); dictionary/lookup tools are free.
 
 **Notes:**
-- The hosted connector exposes the API tools, including batch enrichment of a list of handles or emails. File tools (CSV export, batch enrichment from a CSV file) need a local filesystem and are available only in the [local install](#local-install-stdio).
+- The hosted connector exposes the API tools, including batch enrichment of a list of handles or emails, or of a CSV file or Google Sheet shared by link. File tools (CSV export, batch enrichment from a CSV file on disk) need a local filesystem and are available only in the [local install](#local-install-stdio).
 - **Connection expired / 401 errors:** disconnect and reconnect the connector to re-authenticate.
 - **"Insufficient credits" errors:** top up in the [dashboard](https://dashboard.influencers.club); calls keep failing until the balance is positive.
 
@@ -225,7 +225,7 @@ Team-shared blocklists of creator handles: one default list per platform plus an
 
 | Tool | Description | Cost |
 |---|---|---|
-| `create_batch_enrichment` | Bulk enrichment: up to 200 handles/emails passed as a list, or a CSV of up to 10,000 on a local install | per row: 0.05 (emails), 0.03 raw or 1 full (handles) |
+| `create_batch_enrichment` | Bulk enrichment: up to 200 handles/emails passed as a list, or up to 10,000 from a CSV file or Google Sheet shared by link (or a CSV on disk on a local install) | per row: 0.05 (emails), 0.03 raw or 1 full (handles) |
 | `get_batch_status` | Check batch job progress | free |
 | `download_batch_results` | Batch results as CSV: saved to disk locally, a download link on the hosted server | free |
 | `resume_batch` | Resume a paused batch after adding credits | free |
@@ -318,13 +318,13 @@ Team-shared blocklists of creator handles: one default list per platform plus an
 
 This MCP server is a thin client between the connected AI assistant (e.g. Claude or ChatGPT) and the [Influencers Club API](https://docs.influencers.club/). The sections below describe what the server itself does with your data; the Influencers Club platform's full data practices are governed by the [Influencers Club Privacy Policy](https://influencers.club/privacy-policy).
 
-**Data we collect.** None. The server does not collect, persist, or transmit personally identifiable information about the human using the AI assistant. The only inputs it receives are the tool arguments the assistant sends (e.g. a creator handle or a CSV path) and the bearer token used to authenticate against the Influencers Club API.
+**Data we collect.** None. The server does not collect, persist, or transmit personally identifiable information about the human using the AI assistant. The only inputs it receives are the tool arguments the assistant sends (e.g. a creator handle, a CSV path or a share link to a file) and the bearer token used to authenticate against the Influencers Club API.
 
-**How data is used.** Tool arguments are forwarded directly to the Influencers Club API to fulfill the requested operation (discovery, enrichment, batch processing, etc.). Responses are returned to the assistant. The server performs no analytics, profiling, or model training on this data.
+**How data is used.** Tool arguments are forwarded directly to the Influencers Club API to fulfill the requested operation (discovery, enrichment, batch processing, etc.). When a batch is started from a share link (`file_url`), the server downloads that one file, keeps only its handle or email column and sends that column to the Influencers Club API; the file itself is not stored. Responses are returned to the assistant. The server performs no analytics, profiling, or model training on this data.
 
 **Storage.** The server keeps no database. The only data written to disk are: (a) CSV exports/imports the user explicitly creates via the file tools, written to local directories the user controls (`exports/`, `imports/`, or paths set by `EXPORT_HOST_DIR` / `IMPORT_HOST_DIR`); (b) a small `.ic_config.json` file storing the chosen export path. No conversation content, API responses, or credentials are persisted.
 
-**Third-party sharing.** The server communicates with exactly one third party: the Influencers Club API. No data is sent to any other endpoint, analytics service, or telemetry provider. The bearer token is transmitted only to the Influencers Club API over HTTPS and is redacted from any error messages returned to the assistant.
+**Third-party sharing.** The server sends data to exactly one third party: the Influencers Club API. Its only other requests are downloads of the share links users pass in `file_url`: a plain HTTPS GET to the link's host (e.g. Google, Dropbox or Microsoft) that carries nothing beyond the link itself. No data is sent to any analytics service or telemetry provider. The bearer token is transmitted only to the Influencers Club API over HTTPS and is redacted from any error messages returned to the assistant.
 
 **Retention.** The server retains nothing in-process beyond the lifetime of a single tool call, with the exception of the user-controlled CSV files described above, which the user can delete at any time. Bearer tokens are read from environment variables (or, in hosted/HTTP mode, from the authenticated request) and are never written to disk.
 
