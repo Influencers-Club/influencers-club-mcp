@@ -410,7 +410,7 @@ def test_batch_from_a_full_path_uses_that_file_not_a_same_named_one(monkeypatch,
     monkeypatch.setattr(server, "client", fake)
 
     asyncio.run(server.create_batch_enrichment(enrichment_mode="raw", platform="instagram", csv_file_path=str(old / "list.csv")))
-    assert fake.calls[0][3]["file"][1] == b"handle\nright\n"
+    assert fake.calls[0][3]["file"][1] == b"handle\nright"
 
 
 def test_batch_from_a_list_in_the_chat(monkeypatch):
@@ -454,6 +454,85 @@ def test_hosted_batch_never_reads_a_file_path(monkeypatch, tmp_path):
         out = json.loads(asyncio.run(server.create_batch_enrichment(
             enrichment_mode=mode, platform="instagram", csv_file_path=str(on_the_server))))
         assert "local install" in out["message"] and "detected_input_type" not in out
+    assert fake.calls == []
+
+
+def _batch_from_link(monkeypatch, csv: bytes):
+    """create_batch_enrichment on the hosted server, with the download replaced by `csv`."""
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    monkeypatch.setattr(server, "HTTP_MODE", True)
+    urls = []
+
+    async def fetch(url):
+        urls.append(url)
+        return csv
+    monkeypatch.setattr(server, "fetch_csv", fetch)
+    return (lambda **kw: json.loads(asyncio.run(server.create_batch_enrichment(**kw)))), fake, urls
+
+
+def test_batch_from_a_file_url(monkeypatch):
+    create, fake, urls = _batch_from_link(monkeypatch, b"username,email\nann,a@x.com\nbob,b@x.com")
+    menu = create(file_url="https://docs.google.com/spreadsheets/d/X/edit")
+    assert menu["detected_input_type"] == "email"
+    create(enrichment_mode="basic", file_url="https://docs.google.com/spreadsheets/d/X/edit",
+           file_fingerprint=menu["file_fingerprint"])
+    assert fake.calls[0][3]["file"][1] == b"email\na@x.com\nb@x.com"
+    assert len(urls) == 2
+
+
+def test_a_link_batch_starts_only_on_the_file_that_was_priced(monkeypatch):
+    """The link is downloaded again when the mode is chosen: rows added in between get their price shown first."""
+    from influencers_club_mcp import server
+
+    create, fake, _ = _batch_from_link(monkeypatch, b"handle\nnike")
+    link = {"file_url": "https://x.example/a.csv", "enrichment_mode": "raw", "platform": "instagram"}
+    menu = create(**link)  # a mode, but no price was shown yet
+    assert menu["options"][0]["total_cost"] == "up to 0.03 credits for 1 rows" and fake.calls == []
+
+    async def grown(url):
+        return b"handle\nnike\nadidas"
+    monkeypatch.setattr(server, "fetch_csv", grown)
+    again = create(**link, file_fingerprint=menu["file_fingerprint"])
+    assert "changed" in again["message"] and "2 rows" in again["options"][0]["total_cost"] and fake.calls == []
+
+    create(**link, file_fingerprint=again["file_fingerprint"])
+    assert fake.calls[0][3]["file"][1] == b"handle\nnike\nadidas"
+
+
+def test_the_menu_shows_the_total_cost(monkeypatch):
+    create, _, _ = _batch_from_link(monkeypatch, b"handle\n" + b"\n".join(b"h%d" % i for i in range(1500)))
+    out = create(file_url="https://x.example/a.csv")
+    assert [o["total_cost"] for o in out["options"]] == ["up to 45 credits for 1,500 rows",
+                                                         "up to 1,500 credits for 1,500 rows"]
+    assert "total_cost" in out["message"]
+
+
+def test_only_one_input_at_a_time(monkeypatch):
+    create, fake, urls = _batch_from_link(monkeypatch, b"handle\nnike")
+    out = create(enrichment_mode="raw", platform="instagram", values=["nike"], file_url="https://x.example/a.csv")
+    assert "only one of" in out["message"] and urls == [] and fake.calls == []
+
+
+def test_a_download_problem_shows_before_the_mode_menu(monkeypatch):
+    from influencers_club_mcp import file_url, server
+
+    create, fake, _ = _batch_from_link(monkeypatch, b"")
+
+    async def refuse(url):
+        raise ValueError(file_url.NOT_PUBLIC)
+    monkeypatch.setattr(server, "fetch_csv", refuse)
+    out = create(file_url="https://x.example/a.csv")
+    assert "Anyone with the link" in out["message"] and "options" not in out
+
+
+def test_a_file_over_the_row_limit_never_reaches_the_menu(monkeypatch):
+    create, fake, _ = _batch_from_link(monkeypatch, b"handle\n" + b"x\n" * 10_001)
+    for mode in ("", "raw"):
+        out = create(enrichment_mode=mode, platform="instagram", file_url="https://x.example/a.csv")
+        assert "more than 10,000 rows" in out["message"] and "options" not in out
     assert fake.calls == []
 
 

@@ -6,6 +6,7 @@ discovery, batch operations, content data, and account management.
 """
 
 import asyncio
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -27,7 +28,8 @@ from pydantic import BeforeValidator, Field
 from .api_client import ApiError, InfluencersApiClient
 from .auth import IntrospectionUnavailableMiddleware
 from .csv_export import creators_to_csv
-from .csv_import import count_csv_rows, mostly_emails
+from .csv_import import count_csv_rows, mostly_emails, normalize_csv
+from .file_url import fetch_csv
 from .discovery_filters import DiscoveryFilters, coerce_filters
 from .enrich_results import (
     ENRICH_ANALYTICS_SECTIONS,
@@ -243,7 +245,8 @@ _INSTRUCTIONS_CORE = (
     "remove_from_default_exclusion_list). A list only affects a search when the discover_creators or "
     "find_similar_creators filters carry exclude_list (ids), exclude_default_list or exclude_all_lists.\n\n"
     "Bulk enrichment runs as batch jobs: create_batch_enrichment starts one from up to 200 handles or "
-    "emails passed in 'values' (first call returns a mode menu; a second call with the chosen mode "
+    "emails passed in 'values', or from a public share link to a CSV or Google Sheet passed in "
+    "'file_url' (first call returns a mode menu; a second call with the chosen mode "
     "starts it), get_batch_status reports progress, resume_batch continues a paused one, and "
     "download_batch_results returns a finished batch's results as a CSV: a download link on the hosted "
     "server, a saved file on a local install. A link expires; call the tool again for a fresh one. "
@@ -1417,6 +1420,42 @@ async def enrich_by_email(
 INLINE_BATCH_MAX = 200  # handles or emails one call may carry in 'values'
 
 
+def _read_import_file(csv_file_path: str) -> bytes:
+    """Bytes of a local CSV: the exact file when it exists, else the same name in /imports or /exports."""
+    host_path = csv_file_path.strip()
+    container_path = None
+
+    # Check imports directory first (uploaded files)
+    import_host_dir = os.environ.get("IMPORT_HOST_DIR", "")
+    if os.path.isabs(host_path) and os.path.isfile(host_path):
+        container_path = Path(host_path)  # a real file on this machine: exactly that one
+    elif import_host_dir and host_path.replace("\\", "/").startswith(import_host_dir.replace("\\", "/")):
+        relative = host_path.replace("\\", "/")[len(import_host_dir.replace("\\", "/")):].lstrip("/")
+        container_path = Path(IMPORTS_DIR) / relative
+    else:
+        # Check exports directory (legacy support)
+        export_dir = _get_export_host_dir()
+        if export_dir and host_path.replace("\\", "/").startswith(export_dir.replace("\\", "/")):
+            relative = host_path.replace("\\", "/")[len(export_dir.replace("\\", "/")):].lstrip("/")
+            container_path = _export_write_dir() / relative
+
+    # Also try just the filename in /imports (most common case)
+    if container_path is None or not container_path.exists():
+        fname = os.path.basename(host_path)
+        imports_try = Path(IMPORTS_DIR) / fname
+        exports_try = next((d / fname for d in _export_dirs() if (d / fname).exists()), _export_write_dir() / fname)
+        if imports_try.exists():
+            container_path = imports_try
+        elif exports_try.exists():
+            container_path = exports_try
+        elif container_path is None:
+            container_path = Path(host_path)
+
+    if not container_path.exists():
+        raise ValueError(f"File not found: {host_path}. Check the path, or pass the handles or emails in 'values'.")
+    return container_path.read_bytes()
+
+
 @mcp.tool(
     name="create_batch_enrichment",
     annotations={"title": "Create Batch Enrichment", "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
@@ -1425,6 +1464,8 @@ async def create_batch_enrichment(
     enrichment_mode: Annotated[str, Field(description="Leave EMPTY on first call — server returns mode menu. Options: basic (0.05/record, emails), raw (0.03/record, handles), full (1/record, handles).")] = "",
     values: Annotated[Optional[list[str]], Field(description=f"Handles or emails from the chat, one per item, no header. Up to {INLINE_BATCH_MAX}.", max_length=INLINE_BATCH_MAX), BeforeValidator(_as_list)] = None,  # after Field, or the schema says maxLength
     csv_file_path: Annotated[Optional[str], Field(description="Local install only. Path to CSV in the imports folder. Get from list_import_files after upload. NEVER construct paths yourself.")] = None,
+    file_url: Annotated[Optional[str], Field(description="https share link to a CSV file or Google Sheet, shared as 'Anyone with the link'. Google Sheets, Google Drive, Dropbox and OneDrive share links are converted to their download form automatically.")] = None,
+    file_fingerprint: Annotated[Optional[str], Field(description="With file_url only: the file_fingerprint from the mode menu, passed back unchanged with the chosen mode.")] = None,
     platform: Annotated[Optional[str], Field(description="Required for handle-based modes (raw, full). Allowed: instagram, youtube, tiktok, twitter, twitch, onlyfans")] = None,
     email_required: Annotated[Optional[str], Field(description="For handle modes only: must_have or preferred")] = None,
     include_lookalikes: Annotated[Optional[bool], Field(description="For handle full mode only")] = None,
@@ -1440,13 +1481,19 @@ async def create_batch_enrichment(
     Input, one of:
     - values: up to 200 handles or emails taken from the chat. A longer list can be split into
       several batches; the API runs only a few at a time, so send the rest when one finishes.
-      Beyond about 1,000 entries a file is the better input: csv_file_path on a local install,
-      or the Influencers Club dashboard.
+      Beyond about 1,000 entries a file is the better input: file_url, csv_file_path on a local
+      install, or the Influencers Club dashboard.
+    - file_url: a share link to a CSV or Google Sheet that anyone with the link can open,
+      up to 10 MB and 10,000 rows. The list is public while it is shared this way. Its menu
+      carries a file_fingerprint: pass it back with the chosen mode. A batch starts only on
+      the file whose price was shown; if the file changed, the menu comes back with the new price.
     - csv_file_path (local install only): a CSV with a 'handle' or 'email' header, up to 10,000 rows.
+    The first row of a file is its header. With several columns, the one named handle, email or
+    username is used, else the one holding emails.
     A few entries can also be enriched one at a time with the single-profile tools."""
     try:
         if HTTP_MODE and csv_file_path:  # a path here would be a file on the server, never the user's
-            raise ValueError("csv_file_path works only on a local install. Pass the handles or emails in 'values'.")
+            raise ValueError("csv_file_path works only on a local install. Pass the handles or emails in 'values', or a share link in 'file_url'.")
         values = [v.strip() for v in values or [] if v.strip()]
         if any(c in v for v in values for c in ',;" \t\n\r'):
             raise ValueError("Each item in 'values' must be one handle or email.")
@@ -1454,39 +1501,28 @@ async def create_batch_enrichment(
             raise ValueError(BATCH_ENRICHMENT_UNSUPPORTED_FIELDS["exclude_platforms"])
         if min_followers is not None:
             raise ValueError(BATCH_ENRICHMENT_UNSUPPORTED_FIELDS["min_followers"])
-        if not enrichment_mode or enrichment_mode not in ("raw", "full", "basic"):
-            # Detect input type from CSV header to show only relevant modes
-            detected_input = None
-            try:
-                peek_text = None
-                if csv_file_path:
-                    p = csv_file_path.strip()
-                    fname = os.path.basename(p)
-                    candidates = [Path(d) / fname for d in [IMPORTS_DIR, *_export_dirs()]]
-                    if os.path.isabs(p):
-                        candidates.insert(0, Path(p))  # a real file on this machine wins over a same-named one
-                    for try_path in candidates:
-                        if try_path.exists():
-                            peek_text = try_path.read_text(encoding="utf-8", errors="replace")
-                            break
-                elif values:
-                    detected_input = "email" if mostly_emails(values) else "handle"
-                if peek_text:
-                    first_line = peek_text.strip().split("\n")[0].strip().lower().replace('"', '').replace("'", "")
-                    # Check header or first column headers for email/handle
-                    cols = [c.strip() for c in first_line.split(",")]
-                    if any(c in ("email", "emails") for c in cols):
-                        detected_input = "email"
-                    elif any(c in ("handle", "handles") for c in cols):
-                        detected_input = "handle"
-                    else:
-                        # Scan first few data values
-                        data_lines = [l.strip() for l in peek_text.strip().split("\n")[1:6] if l.strip()]
-                        vals = [l.split(",")[0].strip().replace('"', '') for l in data_lines]
-                        detected_input = "email" if mostly_emails(vals) else "handle"
-            except Exception:
-                pass  # fall back to showing all options
+        if sum(map(bool, (values, csv_file_path, file_url))) > 1:
+            raise ValueError("Pass only one of values, csv_file_path or file_url.")
 
+        # Every input becomes one handle/email column; its type picks the modes the menu offers.
+        if csv_file_path:
+            raw = _read_import_file(csv_file_path)
+        elif file_url:
+            raw = await fetch_csv(file_url)
+        elif values:
+            raw = "\n".join(["email" if mostly_emails(values) else "handle", *values]).encode("utf-8")
+        else:
+            raw = None
+        # A worker thread: a big file would otherwise hold up every other request while it parses.
+        csv_bytes, detected_input = await asyncio.to_thread(normalize_csv, raw) if raw is not None else (None, None)
+
+        # A link is downloaded again when the mode is chosen, and the file may have changed since
+        # its price was shown. The menu hands out a fingerprint of the column; a batch starts
+        # only when the same one comes back, so never on a file whose price nobody saw.
+        fingerprint = hashlib.sha256(csv_bytes).hexdigest()[:12] if file_url else None
+        priced = fingerprint is None or file_fingerprint == fingerprint
+
+        if not enrichment_mode or enrichment_mode not in ("raw", "full", "basic") or not priced:
             email_options = [
                 {"mode": "basic", "input": "emails", "cost": "0.05 credits/record", "description": "Creator match with basic social stats."},
             ]
@@ -1494,6 +1530,11 @@ async def create_batch_enrichment(
                 {"mode": "raw", "input": "handles", "cost": "0.03 credits/record", "description": "Basic profile info (bio, followers, verified). Requires platform."},
                 {"mode": "full", "input": "handles", "cost": "1 credit/record", "description": "Everything: email, demographics, audience, brand deals, and an income estimate when the creator has one. Requires platform."},
             ]
+            if csv_bytes is not None:  # duplicates included: each row is billed
+                rows = csv_bytes.count(b"\n")
+                for option in email_options + handle_options:
+                    price = {"basic": 0.05, "raw": 0.03, "full": 1}[option["mode"]]
+                    option["total_cost"] = f"up to {round(rows * price, 2):,g} credits for {rows:,} rows"
 
             if detected_input == "email":
                 options = email_options
@@ -1504,67 +1545,28 @@ async def create_batch_enrichment(
             else:
                 options = email_options + handle_options
                 hint = "Could not detect input type — showing all modes."
+            if file_fingerprint and not priced:
+                hint = f"The file changed since its price was shown; nothing was started. {hint}"
 
             return json.dumps({
                 "error": True,
                 "action_required": "ask_user",
                 "detected_input_type": detected_input,
                 "message": (
-                    f"{hint} Ask the user which enrichment mode they want. Present these options. "
-                    "Only ask for the mode."
+                    f"{hint} Ask the user which enrichment mode they want. Present these options"
+                    f"{' with their total_cost' if csv_bytes is not None else ''}. Only ask for the mode."
+                    f"{' Pass file_fingerprint back with the chosen mode.' if fingerprint else ''}"
                 ),
                 "options": options,
+                **({"file_fingerprint": fingerprint} if fingerprint else {}),
             }, indent=2)
         if enrichment_mode in ("raw", "full") and not platform:
             raise ValueError("platform is required for handle-based enrichment modes (raw, full)")
         if platform:
             platform = _validate_platform(platform, ENRICHMENT_PLATFORMS)
 
-        # Get CSV bytes — from file path or the inline list
-        csv_bytes: bytes | None = None
-
-        # Priority 1: File path (checks /imports first, then /exports)
-        if csv_file_path:
-            host_path = csv_file_path.strip()
-            container_path = None
-
-            # Check imports directory first (uploaded files)
-            import_host_dir = os.environ.get("IMPORT_HOST_DIR", "")
-            if os.path.isabs(host_path) and os.path.isfile(host_path):
-                container_path = Path(host_path)  # a real file on this machine: exactly that one
-            elif import_host_dir and host_path.replace("\\", "/").startswith(import_host_dir.replace("\\", "/")):
-                relative = host_path.replace("\\", "/")[len(import_host_dir.replace("\\", "/")):].lstrip("/")
-                container_path = Path(IMPORTS_DIR) / relative
-            else:
-                # Check exports directory (legacy support)
-                export_dir = _get_export_host_dir()
-                if export_dir and host_path.replace("\\", "/").startswith(export_dir.replace("\\", "/")):
-                    relative = host_path.replace("\\", "/")[len(export_dir.replace("\\", "/")):].lstrip("/")
-                    container_path = _export_write_dir() / relative
-
-            # Also try just the filename in /imports (most common case)
-            if container_path is None or not container_path.exists():
-                fname = os.path.basename(host_path)
-                imports_try = Path(IMPORTS_DIR) / fname
-                exports_try = next((d / fname for d in _export_dirs() if (d / fname).exists()), _export_write_dir() / fname)
-                if imports_try.exists():
-                    container_path = imports_try
-                elif exports_try.exists():
-                    container_path = exports_try
-                elif container_path is None:
-                    container_path = Path(host_path)
-
-            if container_path.exists():
-                csv_bytes = container_path.read_bytes()
-            else:
-                raise ValueError(f"File not found: {host_path}. Check the path, or pass the handles or emails in 'values'.")
-
-        # Priority 2: the inline list. Its values name the column, so the API refuses a mode that doesn't fit them.
         if csv_bytes is None:
-            if not values:
-                raise ValueError("Provide values or csv_file_path.")
-            header = "email" if mostly_emails(values) else "handle"
-            csv_bytes = "\n".join([header, *values]).encode("utf-8")
+            raise ValueError("Provide values, file_url or csv_file_path.")
 
         # Detect duplicates and warn (each duplicate costs credits)
         duplicate_warning = ""
