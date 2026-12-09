@@ -227,6 +227,7 @@ def test_the_link_itself_is_never_logged(monkeypatch, caplog):
     (b"list\na@x.com\nb@x.com", (b"email\na@x.com\nb@x.com", "email")),
     (b"handle;name\nnike;Nike\nadidas;Adidas", (b"handle\nnike\nadidas", "handle")),  # Excel in many locales
     (b"name\temail\nAnn\ta@x.com", (b"email\na@x.com", "email")),
+    (b"\n\temail\nAnn\ta@x.com", (b"email\na@x.com", "email")),  # the first column has no name
     (b'"Name, Inc",handle,email\nAcme,nike,a@x.com', (b"handle\nnike", "handle")),
     ("username,bio\nnike,Coffee NYC\nadidas,\"two\nlines\"\npuma,ok".encode(), (b"handle\nnike\nadidas\npuma", "handle")),
     (b"a@x.com\nb@x.com", (b"email\na@x.com\nb@x.com", "email")),  # no header: the first row is a value

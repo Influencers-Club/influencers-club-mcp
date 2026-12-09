@@ -40,8 +40,9 @@ def _read_rows(text: str) -> list[tuple[int, list[str]]]:
     locales, and .tsv files use tabs. Raises ValueError for a row that is not valid CSV, such as
     a quote that never closes, and for more rows than one batch takes.
     """
-    first = re.sub(r'"[^"]*"', "", re.match(r"[^\r\n]*", text.lstrip())[0])
-    delimiter = max(",;\t", key=first.count)  # a comma on a tie, and for a single column
+    # The first line with anything on it, as it is: a .tsv can start with a tab (an unnamed first column).
+    first = next((m[0] for m in re.finditer(r"[^\r\n]+", text) if m[0].strip()), "")
+    delimiter = max(",;\t", key=re.sub(r'"[^"]*"', "", first).count)  # a comma on a tie, and for a single column
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)  # any line ending
     rows, line = [], 1
     try:

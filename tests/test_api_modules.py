@@ -475,10 +475,31 @@ def _batch_from_link(monkeypatch, csv: bytes):
 
 def test_batch_from_a_file_url(monkeypatch):
     create, fake, urls = _batch_from_link(monkeypatch, b"username,email\nann,a@x.com\nbob,b@x.com")
-    assert create(file_url="https://docs.google.com/spreadsheets/d/X/edit")["detected_input_type"] == "email"
-    create(enrichment_mode="basic", file_url="https://docs.google.com/spreadsheets/d/X/edit")
+    menu = create(file_url="https://docs.google.com/spreadsheets/d/X/edit")
+    assert menu["detected_input_type"] == "email"
+    create(enrichment_mode="basic", file_url="https://docs.google.com/spreadsheets/d/X/edit",
+           file_fingerprint=menu["file_fingerprint"])
     assert fake.calls[0][3]["file"][1] == b"email\na@x.com\nb@x.com"
     assert len(urls) == 2
+
+
+def test_a_link_batch_starts_only_on_the_file_that_was_priced(monkeypatch):
+    """The link is downloaded again when the mode is chosen: rows added in between get their price shown first."""
+    from influencers_club_mcp import server
+
+    create, fake, _ = _batch_from_link(monkeypatch, b"handle\nnike")
+    link = {"file_url": "https://x.example/a.csv", "enrichment_mode": "raw", "platform": "instagram"}
+    menu = create(**link)  # a mode, but no price was shown yet
+    assert menu["options"][0]["total_cost"] == "up to 0.03 credits for 1 rows" and fake.calls == []
+
+    async def grown(url):
+        return b"handle\nnike\nadidas"
+    monkeypatch.setattr(server, "fetch_csv", grown)
+    again = create(**link, file_fingerprint=menu["file_fingerprint"])
+    assert "changed" in again["message"] and "2 rows" in again["options"][0]["total_cost"] and fake.calls == []
+
+    create(**link, file_fingerprint=again["file_fingerprint"])
+    assert fake.calls[0][3]["file"][1] == b"handle\nnike\nadidas"
 
 
 def test_the_menu_shows_the_total_cost(monkeypatch):

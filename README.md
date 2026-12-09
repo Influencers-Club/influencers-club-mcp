@@ -225,7 +225,7 @@ Team-shared blocklists of creator handles: one default list per platform plus an
 
 | Tool | Description | Cost |
 |---|---|---|
-| `create_batch_enrichment` | Bulk enrichment: up to 200 handles/emails passed as a list, or up to 10,000 from a CSV file or Google Sheet shared by link (or a CSV on disk on a local install) | per row: 0.05 (emails), 0.03 raw or 1 full (handles) |
+| `create_batch_enrichment` | Bulk enrichment: up to 200 handles/emails passed as a list, or up to 10,000 from a CSV file or Google Sheet shared by link (or a CSV on disk on a local install). A batch from a link starts only after its price was shown, and is priced again if the file changed in between | per row: 0.05 (emails), 0.03 raw or 1 full (handles) |
 | `get_batch_status` | Check batch job progress | free |
 | `download_batch_results` | Batch results as CSV: saved to disk locally, a download link on the hosted server | free |
 | `resume_batch` | Resume a paused batch after adding credits | free |

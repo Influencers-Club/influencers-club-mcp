@@ -6,6 +6,7 @@ discovery, batch operations, content data, and account management.
 """
 
 import asyncio
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -1464,6 +1465,7 @@ async def create_batch_enrichment(
     values: Annotated[Optional[list[str]], Field(description=f"Handles or emails from the chat, one per item, no header. Up to {INLINE_BATCH_MAX}.", max_length=INLINE_BATCH_MAX), BeforeValidator(_as_list)] = None,  # after Field, or the schema says maxLength
     csv_file_path: Annotated[Optional[str], Field(description="Local install only. Path to CSV in the imports folder. Get from list_import_files after upload. NEVER construct paths yourself.")] = None,
     file_url: Annotated[Optional[str], Field(description="https share link to a CSV file or Google Sheet, shared as 'Anyone with the link'. Google Sheets, Google Drive, Dropbox and OneDrive share links are converted to their download form automatically.")] = None,
+    file_fingerprint: Annotated[Optional[str], Field(description="With file_url only: the file_fingerprint from the mode menu, passed back unchanged with the chosen mode.")] = None,
     platform: Annotated[Optional[str], Field(description="Required for handle-based modes (raw, full). Allowed: instagram, youtube, tiktok, twitter, twitch, onlyfans")] = None,
     email_required: Annotated[Optional[str], Field(description="For handle modes only: must_have or preferred")] = None,
     include_lookalikes: Annotated[Optional[bool], Field(description="For handle full mode only")] = None,
@@ -1482,7 +1484,9 @@ async def create_batch_enrichment(
       Beyond about 1,000 entries a file is the better input: file_url, csv_file_path on a local
       install, or the Influencers Club dashboard.
     - file_url: a share link to a CSV or Google Sheet that anyone with the link can open,
-      up to 10 MB and 10,000 rows. The list is public while it is shared this way.
+      up to 10 MB and 10,000 rows. The list is public while it is shared this way. Its menu
+      carries a file_fingerprint: pass it back with the chosen mode. A batch starts only on
+      the file whose price was shown; if the file changed, the menu comes back with the new price.
     - csv_file_path (local install only): a CSV with a 'handle' or 'email' header, up to 10,000 rows.
     The first row of a file is its header. With several columns, the one named handle, email or
     username is used, else the one holding emails.
@@ -1512,7 +1516,13 @@ async def create_batch_enrichment(
         # A worker thread: a big file would otherwise hold up every other request while it parses.
         csv_bytes, detected_input = await asyncio.to_thread(normalize_csv, raw) if raw is not None else (None, None)
 
-        if not enrichment_mode or enrichment_mode not in ("raw", "full", "basic"):
+        # A link is downloaded again when the mode is chosen, and the file may have changed since
+        # its price was shown. The menu hands out a fingerprint of the column; a batch starts
+        # only when the same one comes back, so never on a file whose price nobody saw.
+        fingerprint = hashlib.sha256(csv_bytes).hexdigest()[:12] if file_url else None
+        priced = fingerprint is None or file_fingerprint == fingerprint
+
+        if not enrichment_mode or enrichment_mode not in ("raw", "full", "basic") or not priced:
             email_options = [
                 {"mode": "basic", "input": "emails", "cost": "0.05 credits/record", "description": "Creator match with basic social stats."},
             ]
@@ -1535,6 +1545,8 @@ async def create_batch_enrichment(
             else:
                 options = email_options + handle_options
                 hint = "Could not detect input type — showing all modes."
+            if file_fingerprint and not priced:
+                hint = f"The file changed since its price was shown; nothing was started. {hint}"
 
             return json.dumps({
                 "error": True,
@@ -1543,8 +1555,10 @@ async def create_batch_enrichment(
                 "message": (
                     f"{hint} Ask the user which enrichment mode they want. Present these options"
                     f"{' with their total_cost' if csv_bytes is not None else ''}. Only ask for the mode."
+                    f"{' Pass file_fingerprint back with the chosen mode.' if fingerprint else ''}"
                 ),
                 "options": options,
+                **({"file_fingerprint": fingerprint} if fingerprint else {}),
             }, indent=2)
         if enrichment_mode in ("raw", "full") and not platform:
             raise ValueError("platform is required for handle-based enrichment modes (raw, full)")

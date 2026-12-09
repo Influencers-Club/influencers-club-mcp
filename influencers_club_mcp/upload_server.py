@@ -305,11 +305,11 @@ function handleFile(file){
   reader.onload=e=>{
     let text=e.target.result;
     if(text.charCodeAt(0)===0xFEFF)text=text.slice(1);
-    const lines=text.trim().split('\\n').filter(l=>l.trim());
-    if(lines.length<2){showError('CSV must have a header and at least one data row');selectedFile=null;return}
-    const rows=lines.length-1;
+    // Only an empty file stops here: the server reads the CSV and answers with what is wrong.
+    const lines=text.split(/[\\r\\n]+/).filter(l=>l.trim());
+    if(!lines.length){showError('The file is empty');selectedFile=null;return}
     fileNameEl.textContent=file.name;
-    fileMeta.textContent=rows.toLocaleString()+' rows \\u00b7 '+formatSize(file.size);
+    fileMeta.textContent=lines.length.toLocaleString()+' lines \\u00b7 '+formatSize(file.size);
     fileInfo.classList.add('visible');
     uploadBtn.classList.add('visible');
   };
