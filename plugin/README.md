@@ -15,6 +15,12 @@ Built for influencer marketers, agencies, talent managers, and founders doing ca
 
 This plugin contains no code that runs on your machine. It connects Claude to the hosted Influencers Club MCP server at `https://mcp-dashboard.influencers.club/mcp`. The first time you use it, you sign in with your Influencers Club account; no API key is needed. Results come from the Influencers Club API and are billed against your account credits, exactly as if you ran them in the dashboard.
 
+## Creator data and removal
+
+- **Sources:** creator profiles are built from publicly available information (public social profiles, public web pages, search engines) and from third-party partners that offer publicly available data. Nothing is collected from behind a login.
+- **Legal basis:** legitimate interests (Art. 6(1)(f) GDPR) in helping businesses find and contact creators for commercial collaboration. The balancing assessment is described in the privacy policy.
+- **Removal:** a listed creator can have their profile removed, without giving a reason, by emailing privacy@influencers.club. Removal takes at most 30 days.
+
 ## Links
 
 - Documentation: https://docs.influencers.club/guides/mcp-server
