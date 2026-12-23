@@ -5,56 +5,59 @@ import io
 import pytest
 
 from influencers_club_mcp import upload_server
-from influencers_club_mcp.csv_import import count_csv_rows, mostly_emails, to_single_column
+from influencers_club_mcp.csv_import import count_csv_rows, mostly_emails, normalize_csv
 
 
 # ─── Several columns ───────────────────────────────────────────────────
 
 def test_a_named_column_wins():
-    rows = ["name,Email,handle", "Ann,a@x.com,@ann"]
-    assert to_single_column(rows) == (["email", "a@x.com"], "email", 1)
+    assert normalize_csv(b"name,Email,handle\nAnn,a@x.com,@ann") == (b"email\na@x.com", "email")
 
 
 def test_unnamed_columns_pick_the_one_with_most_emails():
-    rows = ["a,b,c", "a@x.com,b@x.com,nope", "nope,c@x.com,d@x.com", "e@x.com,f@x.com,g@x.com"]
-    assert to_single_column(rows) == (["email", "b@x.com", "c@x.com", "f@x.com"], "email", 1)
+    body = b"a,b,c\na@x.com,b@x.com,nope\nnope,c@x.com,d@x.com\ne@x.com,f@x.com,g@x.com"
+    assert normalize_csv(body) == (b"email\nb@x.com\nc@x.com\nf@x.com", "email")
 
 
-def test_without_emails_the_first_column_is_handles():
-    rows = ["who,notes", "@ann,hi", "@bob,"]
-    assert to_single_column(rows) == (["handle", "@ann", "@bob"], "handle", 0)
+def test_without_a_named_or_email_column_nothing_is_guessed():
+    with pytest.raises(ValueError, match="none is named 'handle' or 'email'"):
+        normalize_csv(b"who,notes\n@ann,hi\n@bob,")
+
+
+def test_username_is_the_handle_column_of_our_own_export():
+    body = b"username,full_name,contact\nnike,Nike,a@x.com\nbob,Bob,b@x.com"
+    assert normalize_csv(body) == (b"handle\nnike\nbob", "handle")
+    body = b"full_name,username,email\nNike,nike,a@x.com"
+    assert normalize_csv(body) == (b"email\na@x.com", "email")  # a named column still wins
 
 
 def test_values_are_read_as_csv():
-    rows = ["handle,note", '"@ann","hi, there"', ",x", '"@bob",y']
-    assert to_single_column(rows)[0] == ["handle", "@ann", "@bob"]
+    assert normalize_csv(b'handle,note\n"@ann","hi, there"\n,x\n"@bob",y') == (b"handle\n@ann\n@bob", "handle")
 
 
 # ─── One column ────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("header", ["email", "Emails", '"handle"', "HANDLES"])
-def test_a_named_single_column_is_left_alone(header):
-    assert to_single_column([header, "@ann"]) is None
+@pytest.mark.parametrize("header, kind", [(b"email", "email"), (b"Emails", "email"), (b'"handle"', "handle"),
+                                          (b"HANDLES", "handle")])
+def test_a_named_single_column_keeps_its_type(header, kind):
+    assert normalize_csv(header + b"\n@ann") == (kind.encode() + b"\n@ann", kind)
 
 
 def test_an_unnamed_first_line_is_replaced_by_the_header():
-    rows = ["username", "@ann", "@bob"]
-    assert to_single_column(rows) == (["handle", "@ann", "@bob"], "handle", None)
+    assert normalize_csv(b"username\n@ann\n@bob") == (b"handle\n@ann\n@bob", "handle")
 
 
 def test_type_follows_the_first_five_values():
-    rows = ["list", "@a", "@b", "c@x.com", "d@x.com", "e@x.com", "@f", "@g"]
-    assert to_single_column(rows)[1] == "email"
+    assert normalize_csv(b"list\n@a\n@b\nc@x.com\nd@x.com\ne@x.com\n@f\n@g")[1] == "email"
 
 
-def test_quote_only_values_are_ignored_when_guessing():
-    rows = ["list", "''", '""', "a@x.com"]
-    assert to_single_column(rows) == (["email", "''", '""', "a@x.com"], "email", None)
+def test_quote_only_values_are_skipped():
+    assert normalize_csv(b"list\n''\n\"\"\na@x.com") == (b"email\na@x.com", "email")
 
 
 def test_no_values_to_guess_from_is_an_error():
-    with pytest.raises(ValueError, match="CSV has no data rows"):
-        to_single_column(["list", '""', "''"])
+    with pytest.raises(ValueError, match="at least one data row"):
+        normalize_csv(b"list\n\"\"\n''")
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────
