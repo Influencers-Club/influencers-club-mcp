@@ -47,7 +47,7 @@ class DiscoveryApi:
             "platform": platform,
             "paging": {"limit": limit, "page": page},
             "sort": {"sort_by": sort_by, "sort_order": sort_order},
-            "filters": filters if filters else None,
+            "filters": filters or {},  # the API refuses null, and searches everything on {}
         }
         if has_email is not None:
             body["has_email"] = has_email
@@ -79,7 +79,7 @@ class DiscoveryApi:
 
     async def audience_overlap(self, platform: str, creators: list[str]) -> Any:
         """POST /creators/audience/overlap/ - shared audience of 2-10 creators."""
-        return await self._client.post(f"{ROOT}/creators/audience/overlap/", {"platform": platform, "creators": creators})
+        return await self._client.post(f"{ROOT}/creators/audience/overlap/", {"platform": platform, "creators": creators}, timeout=120.0)
 
     # -- classifier lookups (free) --------------------------------------------
 

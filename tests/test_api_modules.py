@@ -42,6 +42,11 @@ def sent(coro, transport):
     return transport.calls[0]
 
 
+def body(result):
+    """A tool's JSON body: its text, or the text of a result marked as an error."""
+    return json.loads(result if isinstance(result, str) else result.content[0].text)
+
+
 def test_discovery_search_and_similar():
     t = Transport()
     api = DiscoveryApi(t)
@@ -52,7 +57,7 @@ def test_discovery_search_and_similar():
         None,
     )
     t.calls.clear()
-    assert sent(api.search("tiktok", {}, page=0, limit=5, sort_by="relevancy", sort_order="desc"), t)[3]["filters"] is None
+    assert sent(api.search("tiktok", {}, page=0, limit=5, sort_by="relevancy", sort_order="desc"), t)[3]["filters"] == {}
     t.calls.clear()
     assert sent(api.similar("youtube", "username", "nike", {}, page=0, limit=10), t) == (
         "POST", f"{V1}/discovery/creators/similar/", None,
@@ -72,7 +77,7 @@ def test_discovery_overlap_and_lookups():
     t = Transport()
     api = DiscoveryApi(t)
     assert sent(api.audience_overlap("instagram", ["a", "b"]), t) == (
-        "POST", f"{V1}/creators/audience/overlap/", None, {"platform": "instagram", "creators": ["a", "b"]}, None
+        "POST", f"{V1}/creators/audience/overlap/", None, {"platform": "instagram", "creators": ["a", "b"]}, 120.0
     )
     expected = {
         api.languages(): "languages/",
@@ -331,9 +336,9 @@ def test_tools_still_reject_bad_input_before_any_request(monkeypatch):
     fake = FakeClient()
     monkeypatch.setattr(server, "client", fake)
     results = [
-        json.loads(asyncio.run(server.get_locations(platform="snapchat"))),
-        json.loads(asyncio.run(server.enrich_by_email(email="not-an-email"))),
-        json.loads(asyncio.run(server.audience_overlap(platform="instagram", creators=["only_one"]))),
+        body(asyncio.run(server.get_locations(platform="snapchat"))),
+        body(asyncio.run(server.enrich_by_email(email="not-an-email"))),
+        body(asyncio.run(server.audience_overlap(platform="instagram", creators=["only_one"]))),
     ]
     assert all(r["error"] is True for r in results)
     assert fake.calls == []
@@ -422,7 +427,7 @@ def test_batch_from_a_list_in_the_chat(monkeypatch):
     monkeypatch.setattr(server, "HTTP_MODE", True)
 
     def create(**kw):
-        return json.loads(asyncio.run(server.create_batch_enrichment(**kw)))
+        return body(asyncio.run(server.create_batch_enrichment(**kw)))
 
     assert create(values=["a@x.com", "b@x.com"])["detected_input_type"] == "email"  # the mode menu
     assert create(values=["@john.doe", "@nike"])["detected_input_type"] == "handle"
@@ -451,7 +456,7 @@ def test_hosted_batch_never_reads_a_file_path(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "client", fake)
     monkeypatch.setattr(server, "HTTP_MODE", True)
     for mode in ("", "raw"):  # the mode menu reads the file too
-        out = json.loads(asyncio.run(server.create_batch_enrichment(
+        out = body(asyncio.run(server.create_batch_enrichment(
             enrichment_mode=mode, platform="instagram", csv_file_path=str(on_the_server))))
         assert "local install" in out["message"] and "detected_input_type" not in out
     assert fake.calls == []
@@ -470,7 +475,7 @@ def _batch_from_link(monkeypatch, csv: bytes):
         urls.append(url)
         return csv
     monkeypatch.setattr(server, "fetch_csv", fetch)
-    return (lambda **kw: json.loads(asyncio.run(server.create_batch_enrichment(**kw)))), fake, urls
+    return (lambda **kw: body(asyncio.run(server.create_batch_enrichment(**kw)))), fake, urls
 
 
 def test_batch_from_a_file_url(monkeypatch):
@@ -580,7 +585,7 @@ def test_setup_export_path_refuses_a_relative_folder(monkeypatch, tmp_path):
 
     monkeypatch.setattr(server, "_is_docker", lambda: False)
     monkeypatch.setattr(server, "CONFIG_FILE", str(tmp_path / ".ic_config.json"))
-    out = json.loads(asyncio.run(server.setup_export_path(export_path=r"Desktop\exports")))
+    out = body(asyncio.run(server.setup_export_path(export_path=r"Desktop\exports")))
     assert out["error"] and "full path" in out["message"] and not (tmp_path / ".ic_config.json").exists()
 
 

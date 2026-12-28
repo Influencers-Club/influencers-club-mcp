@@ -79,7 +79,9 @@ def api(monkeypatch):
 
 
 def run(coro):
-    return json.loads(asyncio.run(coro))
+    """A tool's JSON body: its text, or the text of a result marked as an error."""
+    out = asyncio.run(coro)
+    return json.loads(out if isinstance(out, str) else out.content[0].text)
 
 
 # --- filters -----------------------------------------------------------------

@@ -731,8 +731,9 @@ def call_analytics(**arguments) -> dict:
             )
 
     result = asyncio.run(scenario())
-    assert result.isError is False  # errors travel as the JSON envelope, never as plain text
-    return json.loads(result.content[0].text)
+    out = json.loads(result.content[0].text)  # errors keep the JSON envelope, never plain text
+    assert result.isError is ("error" in out)  # and only they are marked as errors
+    return out
 
 
 def test_a_wrong_section_or_detail_is_refused_as_json_before_the_api_is_billed(api):
