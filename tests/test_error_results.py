@@ -117,6 +117,12 @@ def test_a_limit_is_worth_a_retry_only_when_the_api_names_a_short_wait(api):
     assert out["retryable"] is False and "retry_after" not in out
 
 
+def test_a_wait_that_is_not_a_number_keeps_the_error_and_its_message(api):
+    api.answer = httpx.Response(429, json={**THROTTLED, "retry_after": "12"})
+    out = body(call("discover_creators", **SEARCH))
+    assert out == {"error": True, "status": 429, "message": THROTTLED["error"], "retryable": False}
+
+
 def test_a_wrong_location_comes_back_as_an_error(api):
     api.answer = httpx.Response(400, json=WRONG_LOCATION)
     result = call("discover_creators", platform="instagram", filters={"location": ["Atlantis"]})

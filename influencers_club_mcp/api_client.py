@@ -307,7 +307,8 @@ class InfluencersApiClient:
                 msg = None
                 if isinstance(body, dict):
                     code = str(body.get("error_code") or "")
-                    retry_after = body.get("retry_after")
+                    wait = body.get("retry_after")
+                    retry_after = wait if isinstance(wait, (int, float)) else None
                     msg = (body.get("message") or body.get("detail") or body.get("error")
                            or body.get("response_meta", {}).get("error_message"))
                 if isinstance(msg, (list, dict)):
