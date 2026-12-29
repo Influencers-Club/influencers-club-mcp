@@ -23,14 +23,14 @@ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import TransportSecuritySettings
 from mcp.server.lowlevel.server import request_ctx
-from pydantic import BeforeValidator, Field
+from pydantic import AliasChoices, BeforeValidator, Field
 
 from .api_client import ApiError, InfluencersApiClient
 from .auth import IntrospectionUnavailableMiddleware
 from .csv_export import creators_to_csv
 from .csv_import import count_csv_rows, mostly_emails, normalize_csv
 from .file_url import fetch_csv
-from .discovery_filters import DiscoveryFilters, coerce_filters
+from .discovery_filters import DiscoveryFilters, coerce_filters, renamed_values
 from .enrich_results import (
     ENRICH_ANALYTICS_SECTIONS,
     ENRICH_SECTIONS,
@@ -118,8 +118,6 @@ DISCOVERY_PLATFORMS = ("instagram", "youtube", "tiktok", "twitch", "twitter", "o
 ENRICHMENT_PLATFORMS = DISCOVERY_PLATFORMS
 CONTENT_PLATFORMS = ("instagram", "tiktok", "youtube")
 OVERLAP_PLATFORMS = ("instagram", "tiktok", "youtube")
-# find_similar: the discovery API has no Twitter "similar" schema — 5 platforms only.
-SIMILAR_PLATFORMS = ("instagram", "youtube", "tiktok", "twitch", "onlyfans")
 # Connected-socials + raw handle enrichment accept a wider set (11) than discovery.
 SOCIAL_PLATFORMS = (
     "instagram", "youtube", "tiktok", "onlyfans", "twitter",
@@ -131,7 +129,6 @@ ENRICH_FULL_PLATFORMS = tuple(p for p in SOCIAL_PLATFORMS if p != "linkedin")
 # them with a 400. Spelled out rather than aliased to DISCOVERY_PLATFORMS: the
 # members match today but the two answer different questions and would drift.
 ENRICH_ANALYTICS_PLATFORMS = ("instagram", "youtube", "tiktok", "twitch", "twitter", "onlyfans")
-VALID_SORT_BY = ("relevancy", "engagement_rate", "number_of_followers", "growth_rate")
 
 # Rejected rather than silently ignored: neither ever filtered anything, so
 # clients were charged for the matches they asked to leave out.
@@ -139,7 +136,7 @@ BATCH_ENRICHMENT_UNSUPPORTED_FIELDS = {
     "min_followers": (
         "Not supported on batch enrichment. Each result carries a "
         "'followers' count to filter on; to search by follower count use "
-        "'number_of_followers' with the discovery search tool instead."
+        "'followers_count' with the discovery search tool instead."
     ),
     "exclude_platforms": (
         "Not supported on batch enrichment. Email enrichment returns only "
@@ -228,14 +225,14 @@ _INSTRUCTIONS_CORE = (
     "Errors: tool errors are JSON with a message field; if an error includes a user_message, "
     "that text is written for the end user. On limit/quota errors, further calls will keep "
     "failing until the limit resets.\n\n"
-    "Sorting: sort_by options are relevancy, engagement_rate, number_of_followers, and growth_rate "
-    "(growth_rate only on instagram/tiktok/youtube; number_of_followers not on OnlyFans; relevancy is "
-    "desc-only). Default is relevancy. For topical queries, ai_search + relevancy ranks best matches "
-    "first; a number_of_followers filter constrains audience size. Result order reflects that ranking.\n\n"
+    "Sorting: sort_by options are relevancy, engagement_percent, followers_count, and growth_percent "
+    "(growth_percent only on instagram/tiktok/youtube; OnlyFans sorts by relevancy only; relevancy is "
+    "desc-only). Default is relevancy. For topical queries, nlp_keyword_search + relevancy ranks best matches "
+    "first; a followers_count filter constrains audience size. Result order reflects that ranking.\n\n"
     "Pagination: pages are 0-indexed (first page = 0).\n\n"
     "Credits: every discovery/enrichment result costs credits (amounts are stated on each tool). "
     "The limit parameter controls spend — it defaults to the requested amount, max 50 per request.\n\n"
-    "discover_creators: 'ai_search' does semantic niche/topic search and works best with the user's "
+    "discover_creators: 'nlp_keyword_search' does semantic niche/topic search and works best with the user's "
     "own words. 'hashtags' and 'keywords_in_bio' are separate, literal filters.\n\n"
     "Exclusion lists: team-shared, per-platform blocklists of creator handles (free, no credits). "
     "Specific lists are addressed by id (list_exclusion_lists, create_exclusion_list, get_exclusion_list, "
@@ -435,54 +432,6 @@ def _validate_platform(platform: str, allowed: tuple) -> str:
     return p
 
 
-def _validate_ai_search(query: str) -> str:
-    q = query.strip()
-    if len(q) < 3 or len(q) > 150:
-        raise ValueError("ai_search must be 3-150 characters")
-    return q
-
-
-def _validate_sort(sort_by: str, sort_order: str, platform: str) -> None:
-    if sort_order not in ("asc", "desc"):
-        raise ValueError(f"Invalid sort_order '{sort_order}'. Must be 'asc' or 'desc'")
-    if sort_by not in VALID_SORT_BY:
-        raise ValueError(f"Invalid sort_by '{sort_by}'. Must be one of: {', '.join(VALID_SORT_BY)}")
-    if sort_by == "relevancy" and sort_order == "asc":
-        raise ValueError("sort_by='relevancy' only supports sort_order='desc'")
-    if platform == "onlyfans" and sort_by == "number_of_followers":
-        raise ValueError("OnlyFans does not support sorting by number_of_followers. Use relevancy, engagement_rate, or growth_rate.")
-    if sort_by == "growth_rate" and platform not in ("instagram", "tiktok", "youtube"):
-        raise ValueError(f"growth_rate sorting is only available on instagram, tiktok, youtube — not {platform}")
-
-
-# The follower-count filter uses a different key per platform; sending the wrong
-# key makes the API silently drop the cap (unfiltered results). Callers pass a
-# single `number_of_followers` filter and we remap it to the platform's key.
-_FOLLOWER_FILTER_KEY = {
-    "instagram": "number_of_followers",
-    "tiktok": "number_of_followers",
-    "twitter": "number_of_followers",
-    "youtube": "number_of_subscribers",
-    "twitch": "followers",
-    "onlyfans": None,  # OnlyFans has no follower-count filter
-}
-
-def _map_follower_filter(filters: dict, platform: str) -> dict:
-    """Remap the caller's `number_of_followers` filter to the correct per-platform key.
-    Without this the API silently ignores a wrong-platform follower filter. The value is
-    already a canonical {min,max} dict here (Range folds aliases at validation time)."""
-    if "number_of_followers" not in filters:
-        return filters
-    target = _FOLLOWER_FILTER_KEY.get(platform)
-    if target is None:
-        raise ValueError(
-            f"{platform} has no follower-count filter — remove 'number_of_followers'."
-        )
-    filters = dict(filters)
-    filters[target] = filters.pop("number_of_followers")
-    return filters
-
-
 def _validate_handle(handle: str) -> str:
     h = handle.strip()
     if not h or len(h) > 200:
@@ -595,6 +544,28 @@ def _get_mcp_client_name() -> str:
     return params.clientInfo.name if params is not None else ""
 
 
+_KEYWORDS_DESC = (
+    "Topics to search for, such as 'vegan baking' or 'retro gaming'; short queries work best. AI expands them "
+    "into related hashtags and phrases, matched against what creators post and their bio. It matches topics, not "
+    "numbers: follower, engagement and view ranges belong in filters. With sort_by=relevancy the best matches come "
+    "first; sorting by followers_count ranks the biggest matches, not the most relevant."
+)
+_SORT_BY_DESC = (
+    "Sort field: relevancy, engagement_percent, followers_count, growth_percent. Can be combined with "
+    "nlp_keyword_search. growth_percent only on instagram/tiktok/youtube. onlyfans sorts by relevancy only. "
+    "relevancy only supports desc"
+)
+_NlpKeywordSearch = Annotated[Optional[str], Field(
+    validation_alias=AliasChoices("nlp_keyword_search", "ai_search"), description=_KEYWORDS_DESC
+)]
+_SortBy = Annotated[
+    str,
+    renamed_values({
+        "engagement_rate": "engagement_percent", "number_of_followers": "followers_count", "growth_rate": "growth_percent",
+    }),
+    Field(description=_SORT_BY_DESC),
+]
+
 _HAS_EMAIL_DESC = (
     "When `true`, only creators we have an email for are returned. "
     "When `false` or left out, creators without an email are included too."
@@ -612,29 +583,24 @@ async def discover_creators(
     platform: Annotated[str, Field(description="Social media platform to search (instagram, youtube, tiktok, twitch, twitter, onlyfans)")],
     page: Annotated[int, Field(description="Page number (0-indexed, first page = 0)", ge=0)] = 0,
     limit: Annotated[int, Field(description="Results per page (1-50)", ge=1, le=50)] = 20,
-    sort_by: Annotated[str, Field(description="Sort field: relevancy, engagement_rate, number_of_followers, growth_rate. Can be combined with ai_search. growth_rate only on instagram/tiktok/youtube. number_of_followers not on onlyfans. relevancy only supports desc")] = "relevancy",
+    sort_by: _SortBy = "relevancy",
     sort_order: Annotated[str, Field(description="Sort direction: asc or desc (relevancy only supports desc)")] = "desc",
-    ai_search: Annotated[Optional[str], Field(description="AI-powered semantic search for niche/topic queries (3-150 chars). Short queries work best (e.g., 'fitness', 'retro gaming'). For topical searches keep sort_by=relevancy and constrain size with the number_of_followers filter — sorting by followers ranks the biggest matches, not the most relevant.")] = None,
-    filters: Annotated[Optional[DiscoveryFilters], Field(description="Structured filters — every legal filter is a property of this object. Some fields apply only to certain platforms.")] = None,
+    nlp_keyword_search: _NlpKeywordSearch = None,
+    filters: Annotated[Optional[DiscoveryFilters], Field(description="Structured filters — every filter is a property of this object, named with the platforms it works on when not on all of them.")] = None,
     has_email: Annotated[Optional[bool], Field(description=_HAS_EMAIL_DESC)] = None,
 ) -> str:
-    """Search the Influencers.club database to discover creators/influencers. Returns profiles with basic stats.
+    """Search creators on one platform. Returns profiles with follower count and engagement rate.
     Costs 0.01 credits per creator returned.
     Results are returned in the API's ranking order, which is meaningful (relevance/sort position)."""
     try:
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
-        _validate_sort(sort_by, sort_order, platform)
         f = coerce_filters(filters)
-        f = _map_follower_filter(f, platform)
+        ai_search = f.pop("ai_search", None)  # an earlier tool schema also has it among the filters
         await _check_exclusion_lists(f, platform)
-        # ai_search may arrive top-level (preferred) or inside filters; top-level wins.
-        ai_search = ai_search or f.pop("ai_search", None)
-        if ai_search:
-            ai_search = _validate_ai_search(ai_search)
-            f["ai_search"] = ai_search
 
         result = await client.discovery.search(
-            platform, f, page=page, limit=limit, sort_by=sort_by, sort_order=sort_order, has_email=has_email
+            platform, f, page=page, limit=limit, sort_by=sort_by, sort_order=sort_order,
+            nlp_keyword_search=nlp_keyword_search or ai_search, has_email=has_email,
         )
         return json.dumps(result, indent=2)
     except Exception as e:
@@ -651,9 +617,9 @@ async def discover_creators(
 async def discover_creators_to_file(
     platform: Annotated[str, Field(description="Social media platform to search")],
     pages: Annotated[int, Field(description="Number of pages to fetch (1-10, 50 creators per page)", ge=1, le=10)] = 1,
-    sort_by: Annotated[str, Field(description="Sort field: relevancy, engagement_rate, number_of_followers, growth_rate. Can be combined with ai_search")] = "relevancy",
+    sort_by: _SortBy = "relevancy",
     sort_order: Annotated[str, Field(description="Sort direction: asc or desc (relevancy only supports desc)")] = "desc",
-    ai_search: Annotated[Optional[str], Field(description="AI-powered semantic search (3-150 chars). Can be combined with any sort_by.")] = None,
+    nlp_keyword_search: _NlpKeywordSearch = None,
     filters: Annotated[Optional[DiscoveryFilters], Field(description="Structured filters (same schema as discover_creators)")] = None,
     has_email: Annotated[Optional[bool], Field(description=_HAS_EMAIL_DESC)] = None,
     filename: Annotated[Optional[str], Field(description="Optional custom filename (without extension). Defaults to auto-generated.")] = None,
@@ -664,16 +630,9 @@ async def discover_creators_to_file(
     Use this when the user wants to save, export, or download a list of creators."""
     try:
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
-        _validate_sort(sort_by, sort_order, platform)
         total_pages = min(pages, MAX_EXPORT_PAGES)
         f = coerce_filters(filters)
-        f = _map_follower_filter(f, platform)
         await _check_exclusion_lists(f, platform)
-
-        ai_search = ai_search or f.pop("ai_search", None)
-        if ai_search:
-            ai_search = _validate_ai_search(ai_search)
-            f["ai_search"] = ai_search
 
         # Ensure output directory exists
         output_path = _export_write_dir()
@@ -681,22 +640,14 @@ async def discover_creators_to_file(
 
         # Fetch all pages (0-indexed)
         all_creators: list[dict[str, Any]] = []
-        total_available = 0
 
         for page in range(0, total_pages):
             result = await client.discovery.search(
-                platform, f, page=page, limit=50, sort_by=sort_by, sort_order=sort_order, has_email=has_email
+                platform, f, page=page, limit=50, sort_by=sort_by, sort_order=sort_order,
+                nlp_keyword_search=nlp_keyword_search, has_email=has_email,
             )
-
-            accounts = result.get("accounts", [])
-            if accounts:
-                all_creators.extend(accounts)
-
-            if page == 0:
-                total_available = result.get("total", 0)
-
-            # Stop if we've fetched all available results
-            if not accounts or len(accounts) < 50:
+            all_creators.extend(result["result"])
+            if not result["meta"]["page"]["has_more"]:
                 break
 
         # Generate CSV
@@ -718,13 +669,13 @@ async def discover_creators_to_file(
             "file": _host_export_path(file_path),
             "container_path": str(file_path),
             "total_creators_exported": len(all_creators),
-            "total_available": total_available,
-            "pages_fetched": min(total_pages, max(1, (len(all_creators) + 49) // 50)),
+            "total_available": result["meta"]["page"]["total"],
+            "pages_fetched": page + 1,
             "platform": platform,
             "sort_by": sort_by,
             "sort_order": sort_order,
             "filters_applied": bool(f),
-            "ai_search": ai_search,
+            "nlp_keyword_search": nlp_keyword_search,
         }, indent=2)
     except Exception as e:
         return _error_response(e)
@@ -738,26 +689,23 @@ async def discover_creators_to_file(
     annotations={"title": "Find Similar Creators", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True},
 )
 async def find_similar_creators(
-    platform: Annotated[str, Field(description="Platform of the reference creator (instagram, youtube, tiktok, twitch, onlyfans). The same username can exist on several platforms, so this must match the platform the user means.")],
-    filter_key: Annotated[str, Field(description='How to identify the creator: "url", "username", or "id"')] = "username",
-    filter_value: Annotated[str, Field(description="The creator's URL, username, or platform ID")] = "",
+    platform: Annotated[str, Field(description="Platform of the reference creator (instagram, youtube, tiktok, twitch, twitter, onlyfans). The same handle can exist on several platforms, so this must match the platform the user means.")],
+    filter_key: Annotated[str, renamed_values({"username": "handle"}), Field(description='How to identify the creator: "handle", "url", or "id"')] = "handle",
+    filter_value: Annotated[str, Field(description="The creator's handle, profile URL, or platform ID")] = "",
     filters: Annotated[Optional[DiscoveryFilters], Field(description="Structured filters (same schema as discover_creators)")] = None,
     has_email: Annotated[Optional[bool], Field(description=_HAS_EMAIL_DESC)] = None,
     page: Annotated[int, Field(description="Page number (0-indexed, first page = 0)", ge=0)] = 0,
     limit: Annotated[int, Field(description="Results per page (1-50)", ge=1, le=50)] = 20,
 ) -> str:
-    """Find creators similar to a specified creator. Always sorted by relevancy (no custom sort).
+    """Find creators similar to a reference creator, on the same platform. Always sorted by relevancy (no custom sort).
     Costs 0.01 credits per creator returned.
     Results are returned in relevance order, which is meaningful. No CSV export exists for similar creators."""
     try:
         if not filter_value or not filter_value.strip():
             raise ValueError("filter_value is required")
-        platform = _validate_platform(platform, SIMILAR_PLATFORMS)
-        if filter_key not in ("url", "username", "id"):
-            raise ValueError("filter_key must be 'url', 'username', or 'id'")
+        platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
         filter_value = _validate_handle(filter_value)
         f = coerce_filters(filters)
-        f = _map_follower_filter(f, platform)
         await _check_exclusion_lists(f, platform)
 
         result = await client.discovery.similar(
@@ -1040,16 +988,23 @@ async def audience_overlap(
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# 4-12. DICTIONARY / LOOKUP ENDPOINTS (all free, 0 credits)
+# LOOKUPS: the values discovery filters accept (all free, 0 credits)
 # ═══════════════════════════════════════════════════════════════════════
+_LookupSearch = Annotated[Optional[str], Field(description="Part of a name to match; names that start with it come first")]
+_LookupOffset = Annotated[
+    Optional[int], Field(description="Values to skip. A page holds up to 200; meta.page.has_more tells if more follow", ge=0)
+]
+_AudiencePlatform = Annotated[str, Field(description="instagram, tiktok or youtube")]
+
+
 @mcp.tool(
     name="get_languages",
     annotations={"title": "Get Languages", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
-async def get_languages() -> str:
-    """Get the list of supported language codes for discovery filters. Free (0 credits)."""
+async def get_languages(search: _LookupSearch = None, offset: _LookupOffset = None) -> str:
+    """List languages. The profile_language and audience.language filters take the language_code. Free (0 credits)."""
     try:
-        result = await client.discovery.languages()
+        result = await client.discovery.languages(search, offset)
         return json.dumps(result, indent=2)
     except Exception as e:
         return _error_response(e)
@@ -1060,28 +1015,14 @@ async def get_languages() -> str:
     annotations={"title": "Get Locations", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
 async def get_locations(
-    platform: Annotated[str, Field(description="Platform to get locations for")],
+    platform: Annotated[str, Field(description="Platform to list locations for")],
+    search: _LookupSearch = None,
+    offset: _LookupOffset = None,
 ) -> str:
-    """Get available location codes for a specific platform's discovery filters. Free (0 credits)."""
+    """List the names the location filter takes on one platform: cities, states and countries (countries only on Twitch and OnlyFans). Free (0 credits)."""
     try:
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
-        result = await client.discovery.locations(platform)
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        return _error_response(e)
-
-
-@mcp.tool(
-    name="get_brands",
-    annotations={"title": "Get Brands", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-)
-async def get_brands(
-    search: Annotated[Optional[str], Field(description="Search term to filter brand names")] = None,
-    offset: Annotated[Optional[int], Field(description="Pagination offset", ge=0)] = None,
-) -> str:
-    """Get available brand names for discovery filters (Instagram brand deal detection). Supports search and pagination. Free (0 credits)."""
-    try:
-        result = await client.discovery.brands(search, offset)
+        result = await client.discovery.locations(platform, search, offset)
         return json.dumps(result, indent=2)
     except Exception as e:
         return _error_response(e)
@@ -1092,7 +1033,7 @@ async def get_brands(
     annotations={"title": "Get YouTube Topics", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
 async def get_youtube_topics() -> str:
-    """Get available YouTube topic categories for discovery filters. Free (0 credits)."""
+    """List YouTube topics with their sub-topics. The topics filter takes the sub_topics values, not the parent topic. Free (0 credits)."""
     try:
         result = await client.discovery.youtube_topics()
         return json.dumps(result, indent=2)
@@ -1104,42 +1045,10 @@ async def get_youtube_topics() -> str:
     name="get_games",
     annotations={"title": "Get Games", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
-async def get_games() -> str:
-    """Get available game names for Twitch discovery filters. Free (0 credits)."""
+async def get_games(search: _LookupSearch = None, offset: _LookupOffset = None) -> str:
+    """List the game names the games_played filter takes (Twitch). Free (0 credits)."""
     try:
-        result = await client.discovery.games()
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        return _error_response(e)
-
-
-@mcp.tool(
-    name="get_audience_brand_categories",
-    annotations={"title": "Get Audience Brand Categories", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-)
-async def get_audience_brand_categories(
-    search: Annotated[Optional[str], Field(description="Search term to filter categories")] = None,
-    offset: Annotated[Optional[int], Field(description="Pagination offset", ge=0)] = None,
-) -> str:
-    """Search audience brand categories for Instagram audience filters. Supports pagination. Free (0 credits)."""
-    try:
-        result = await client.discovery.audience_brand_categories(search, offset)
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        return _error_response(e)
-
-
-@mcp.tool(
-    name="get_audience_brand_names",
-    annotations={"title": "Get Audience Brand Names", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-)
-async def get_audience_brand_names(
-    search: Annotated[Optional[str], Field(description="Search term to filter brand names")] = None,
-    offset: Annotated[Optional[int], Field(description="Pagination offset", ge=0)] = None,
-) -> str:
-    """Search audience brand names for Instagram audience filters. Supports pagination. Free (0 credits)."""
-    try:
-        result = await client.discovery.audience_brand_names(search, offset)
+        result = await client.discovery.games(search, offset)
         return json.dumps(result, indent=2)
     except Exception as e:
         return _error_response(e)
@@ -1150,12 +1059,12 @@ async def get_audience_brand_names(
     annotations={"title": "Get Audience Interests", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
 async def get_audience_interests(
-    search: Annotated[Optional[str], Field(description="Search term to filter interests")] = None,
-    offset: Annotated[Optional[int], Field(description="Pagination offset", ge=0)] = None,
+    platform: _AudiencePlatform = "instagram", search: _LookupSearch = None, offset: _LookupOffset = None
 ) -> str:
-    """Search audience interest categories for Instagram audience filters. Supports pagination. Free (0 credits)."""
+    """List audience interests, each with its sub_interests, for the audience.interests filter. search also matches sub-interest names. Free (0 credits)."""
     try:
-        result = await client.discovery.audience_interests(search, offset)
+        platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
+        result = await client.discovery.audience_interests(platform, search, offset)
         return json.dumps(result, indent=2)
     except Exception as e:
         return _error_response(e)
@@ -1166,12 +1075,12 @@ async def get_audience_interests(
     annotations={"title": "Get Audience Locations", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 )
 async def get_audience_locations(
-    search: Annotated[Optional[str], Field(description="Search term to filter locations")] = None,
-    offset: Annotated[Optional[int], Field(description="Pagination offset", ge=0)] = None,
+    platform: _AudiencePlatform = "instagram", search: _LookupSearch = None, offset: _LookupOffset = None
 ) -> str:
-    """Search audience locations for Instagram audience filters. Supports pagination. Free (0 credits)."""
+    """List the countries the audience.location filter takes. Free (0 credits)."""
     try:
-        result = await client.discovery.audience_locations(search, offset)
+        platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
+        result = await client.discovery.audience_locations(platform, search, offset)
         return json.dumps(result, indent=2)
     except Exception as e:
         return _error_response(e)

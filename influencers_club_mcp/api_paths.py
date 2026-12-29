@@ -1,9 +1,10 @@
-"""Shared pieces of the API client's endpoint modules: the version prefix and the
+"""Shared pieces of the API client's endpoint modules: the version prefixes and the
 check that a value may become one segment of an address."""
 
 import re
 
 ROOT = "/public/v1"
+ROOT_V2 = "/public/v2"
 # Letters, digits, "_" and "-" only: a dot could spell ".." and a slash another route.
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 

@@ -32,7 +32,7 @@ LIST = {
 DEFAULT = {**LIST, "id": 7, "name": "Default", "is_default": True, "handle_count": 0}
 TIKTOK = {**LIST, "id": 9, "name": "TikTok blocklist", "platform": "tiktok"}
 PAGE = {"total": 2, "offset": 0, "limit": 1000, "handles": ["brand_x", "brand_y"]}
-SEARCH = {"total": 0, "limit": 20, "credits_left": "10.00", "accounts": []}
+SEARCH = {"result": [], "meta": {"page": {"limit": 20, "offset": 0, "total": 0, "has_more": False}}}
 
 
 class FakeClient:
@@ -245,7 +245,7 @@ def test_discovery_sends_the_exclusion_filters_once_the_ids_check_out(api):
     filters = {"exclude_list": [42], "exclude_default_list": True}
     assert run(server.discover_creators(platform="instagram", filters=filters)) == SEARCH
     method, path, body, _ = fake.calls[1]
-    assert (method, path) == ("POST", "/public/v1/discovery/")
+    assert (method, path) == ("POST", "/public/v2/discovery/")
     assert body["filters"]["exclude_list"] == [42]
     assert body["filters"]["exclude_default_list"] is True
 

@@ -15,6 +15,7 @@ from influencers_club_mcp.api_discovery import DiscoveryApi
 from influencers_club_mcp.api_enrichment import EnrichmentApi
 
 V1 = "/public/v1"
+V2 = "/public/v2"
 
 
 class Transport:
@@ -45,18 +46,18 @@ def sent(coro, transport):
 def test_discovery_search_and_similar():
     t = Transport()
     api = DiscoveryApi(t)
-    f = {"number_of_followers": {"min": 1000}}
+    f = {"followers_count": {"min": 1000}}
     assert sent(api.search("instagram", f, page=2, limit=20, sort_by="relevancy", sort_order="desc"), t) == (
-        "POST", f"{V1}/discovery/", None,
-        {"platform": "instagram", "paging": {"limit": 20, "page": 2}, "sort": {"sort_by": "relevancy", "sort_order": "desc"}, "filters": f},
+        "POST", f"{V2}/discovery/", None,
+        {"platform": "instagram", "paging": {"limit": 20, "offset": 40}, "sort": {"sort_by": "relevancy", "sort_order": "desc"}, "filters": f},
         None,
     )
     t.calls.clear()
-    assert sent(api.search("tiktok", {}, page=0, limit=5, sort_by="relevancy", sort_order="desc"), t)[3]["filters"] is None
+    assert sent(api.search("tiktok", {}, page=0, limit=5, sort_by="relevancy", sort_order="desc"), t)[3]["filters"] == {}
     t.calls.clear()
-    assert sent(api.similar("youtube", "username", "nike", {}, page=0, limit=10), t) == (
-        "POST", f"{V1}/discovery/creators/similar/", None,
-        {"platform": "youtube", "filter_key": "username", "filter_value": "nike", "paging": {"limit": 10, "page": 0}},
+    assert sent(api.similar("youtube", "handle", "nike", {}, page=3, limit=10), t) == (
+        "POST", f"{V2}/discovery/creators/similar/", None,
+        {"platform": "youtube", "filter_key": "handle", "filter_value": "nike", "paging": {"limit": 10, "offset": 30}},
         None,
     )
     t.calls.clear()
@@ -65,7 +66,7 @@ def test_discovery_search_and_similar():
     search = api.search("tiktok", {}, page=0, limit=5, sort_by="relevancy", sort_order="desc", has_email=True)
     assert sent(search, t)[3]["has_email"] is True
     t.calls.clear()
-    assert sent(api.similar("youtube", "username", "nike", {}, page=0, limit=10, has_email=False), t)[3]["has_email"] is False
+    assert sent(api.similar("youtube", "handle", "nike", {}, page=0, limit=10, has_email=False), t)[3]["has_email"] is False
 
 
 def test_discovery_overlap_and_lookups():
@@ -75,25 +76,16 @@ def test_discovery_overlap_and_lookups():
         "POST", f"{V1}/creators/audience/overlap/", None, {"platform": "instagram", "creators": ["a", "b"]}, None
     )
     expected = {
-        api.languages(): "languages/",
-        api.locations("twitch"): "locations/twitch/",
-        api.youtube_topics(): "yt-topics/",
-        api.games(): "games/",
-        api.brands(): "brands/",
-        api.audience_brand_categories(): "audience-brand-categories/",
-        api.audience_brand_names(): "audience-brand-names/",
-        api.audience_interests(): "audience-interests/",
-        api.audience_locations(): "audience-locations/",
+        api.languages(): ("languages/", {"limit": "200"}),
+        api.locations("twitch"): ("creator-locations/", {"limit": "200", "platform": "twitch"}),
+        api.youtube_topics(): ("youtube-topics/", None),
+        api.games(" mine ", 200): ("twitch-games/", {"limit": "200", "search": "mine", "offset": "200"}),
+        api.audience_interests("tiktok", offset=0): ("audience-interests/", {"limit": "200", "platform": "tiktok", "offset": "0"}),
+        api.audience_locations("youtube", search=""): ("audience-locations/", {"limit": "200", "platform": "youtube"}),
     }
-    for coro, tail in expected.items():
+    for coro, (tail, params) in expected.items():
         t.calls.clear()
-        assert sent(coro, t) == ("GET", f"{V1}/discovery/classifier/{tail}", None, None, None)
-    t.calls.clear()
-    assert sent(api.brands(" nike ", 40), t)[2] == {"search": "nike", "offset": "40"}
-    t.calls.clear()
-    assert sent(api.audience_interests(offset=0), t)[2] == {"offset": "0"}
-    t.calls.clear()
-    assert sent(api.audience_locations(search=""), t)[2] is None
+        assert sent(coro, t) == ("GET", f"{V2}/discovery/classifier/{tail}", params, None, None)
 
 
 def test_enrichment():
@@ -166,12 +158,10 @@ def test_content_and_account():
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: DiscoveryApi(Transport()).locations("instagram/../../accounts/credits"),
         lambda: BatchApi(Transport()).status("1/../../accounts/credits"),
         lambda: BatchApi(Transport()).download_link("abc?format=csv"),
         lambda: BatchApi(Transport()).resume(""),
         lambda: BatchApi(Transport()).status(".."),
-        lambda: DiscoveryApi(Transport()).locations("."),
     ],
 )
 def test_values_that_become_a_path_segment_are_checked(call):
@@ -200,7 +190,7 @@ def test_the_real_client_carries_every_group(monkeypatch):
 
     asyncio.run(scenario())
     assert seen == [
-        ("GET", f"{V1}/discovery/classifier/languages/"),
+        ("GET", f"{V2}/discovery/classifier/languages/"),
         ("POST", f"{V1}/creators/enrich/email/"),
         ("GET", f"{V1}/enrichment/batch/b1/status/"),
         ("POST", f"{V1}/creators/content/posts/"),
@@ -237,9 +227,8 @@ def test_tools_send_through_the_endpoint_groups(monkeypatch):
     monkeypatch.setattr(server, "client", fake)
 
     async def scenario():
-        await server.discover_creators(platform="Instagram", limit=3, filters={"number_of_followers": {"min": 10}})
+        await server.discover_creators(platform="Instagram", limit=3, filters={"followers_count": {"min": 10}})
         await server.find_similar_creators(platform="tiktok", filter_value="nike", limit=2)
-        await server.get_brands(search="nike", offset=20)
         await server.get_locations(platform="twitch")
         await server.enrich_by_handle_raw(handle="nike", platform="instagram")
         await server.get_creator_posts(platform="youtube", handle="nike", count=5)
@@ -248,10 +237,8 @@ def test_tools_send_through_the_endpoint_groups(monkeypatch):
         await server.get_languages()
         await server.get_youtube_topics()
         await server.get_games()
-        await server.get_audience_brand_categories(search="sport")
-        await server.get_audience_brand_names(offset=10)
         await server.get_audience_interests()
-        await server.get_audience_locations(search="london", offset=5)
+        await server.get_audience_locations(platform="TikTok", search="united", offset=5)
         await server.connected_socials(platform="instagram", handle="nike")
         await server.enrich_by_handle(handle="nike", platform="instagram", email_required="must_have")
         await server.enrich_by_email(email="A@B.co")
@@ -261,21 +248,18 @@ def test_tools_send_through_the_endpoint_groups(monkeypatch):
 
     asyncio.run(scenario())
     assert [(c[0], c[1]) for c in fake.calls] == [
-        ("POST", f"{V1}/discovery/"),
-        ("POST", f"{V1}/discovery/creators/similar/"),
-        ("GET", f"{V1}/discovery/classifier/brands/"),
-        ("GET", f"{V1}/discovery/classifier/locations/twitch/"),
+        ("POST", f"{V2}/discovery/"),
+        ("POST", f"{V2}/discovery/creators/similar/"),
+        ("GET", f"{V2}/discovery/classifier/creator-locations/"),
         ("POST", f"{V1}/creators/enrich/handle/raw/"),
         ("POST", f"{V1}/creators/content/posts/"),
         ("GET", f"{V1}/accounts/credits/"),
         ("POST", f"{V1}/creators/audience/overlap/"),
-        ("GET", f"{V1}/discovery/classifier/languages/"),
-        ("GET", f"{V1}/discovery/classifier/yt-topics/"),
-        ("GET", f"{V1}/discovery/classifier/games/"),
-        ("GET", f"{V1}/discovery/classifier/audience-brand-categories/"),
-        ("GET", f"{V1}/discovery/classifier/audience-brand-names/"),
-        ("GET", f"{V1}/discovery/classifier/audience-interests/"),
-        ("GET", f"{V1}/discovery/classifier/audience-locations/"),
+        ("GET", f"{V2}/discovery/classifier/languages/"),
+        ("GET", f"{V2}/discovery/classifier/youtube-topics/"),
+        ("GET", f"{V2}/discovery/classifier/twitch-games/"),
+        ("GET", f"{V2}/discovery/classifier/audience-interests/"),
+        ("GET", f"{V2}/discovery/classifier/audience-locations/"),
         ("POST", f"{V1}/creators/socials/"),
         ("POST", f"{V1}/creators/enrich/handle/full/"),
         ("POST", f"{V1}/creators/enrich/email/"),
@@ -284,10 +268,12 @@ def test_tools_send_through_the_endpoint_groups(monkeypatch):
         ("POST", f"{V1}/enrichment/batch/bch_1/resume/"),
     ]
     by_path = {c[1]: c for c in fake.calls}
-    assert by_path[f"{V1}/discovery/classifier/audience-brand-categories/"][2] == {"search": "sport"}
-    assert by_path[f"{V1}/discovery/classifier/audience-brand-names/"][2] == {"offset": "10"}
-    assert by_path[f"{V1}/discovery/classifier/audience-interests/"][2] is None
-    assert by_path[f"{V1}/discovery/classifier/audience-locations/"][2] == {"search": "london", "offset": "5"}
+    assert by_path[f"{V2}/discovery/classifier/creator-locations/"][2] == {"limit": "200", "platform": "twitch"}
+    # An earlier copy of the schema had no platform on the audience lookups.
+    assert by_path[f"{V2}/discovery/classifier/audience-interests/"][2] == {"limit": "200", "platform": "instagram"}
+    assert by_path[f"{V2}/discovery/classifier/audience-locations/"][2] == {
+        "limit": "200", "platform": "tiktok", "search": "united", "offset": "5",
+    }
     assert by_path[f"{V1}/creators/audience/overlap/"][3] == {"platform": "instagram", "creators": ["a", "b"]}
     assert by_path[f"{V1}/creators/socials/"][3] == {"platform": "instagram", "handle": "nike"}
     assert by_path[f"{V1}/creators/enrich/handle/full/"][3] == {
@@ -299,10 +285,9 @@ def test_tools_send_through_the_endpoint_groups(monkeypatch):
         "platform": "youtube", "post_id": "vid1", "content_type": "transcript", "pagination_token": "t2",
     }
     search = fake.calls[0][3]
-    assert search["platform"] == "instagram" and search["paging"] == {"limit": 3, "page": 0}
-    assert search["filters"] == {"number_of_followers": {"min": 10}}
-    assert fake.calls[2][2] == {"search": "nike", "offset": "20"}
-    assert fake.calls[5][3] == {"platform": "youtube", "handle": "nike", "count": 5}
+    assert search["platform"] == "instagram" and search["paging"] == {"limit": 3, "offset": 0}
+    assert search["filters"] == {"followers_count": {"min": 10}}
+    assert fake.calls[4][3] == {"platform": "youtube", "handle": "nike", "count": 5}
 
 
 def test_discovery_tools_send_has_email_only_when_set(monkeypatch, tmp_path):
@@ -323,6 +308,112 @@ def test_discovery_tools_send_has_email_only_when_set(monkeypatch, tmp_path):
     bodies = [c[3] for c in fake.calls]
     assert ["has_email" in body for body in bodies] == [False, True, False, True, True]
     assert all(body["has_email"] is True for body in bodies if "has_email" in body)
+
+
+def call(name, args):
+    """Call a tool the way a client does, through the published schema."""
+    from influencers_club_mcp import server
+
+    return asyncio.run(server.mcp.call_tool(name, args))
+
+
+@pytest.mark.parametrize("old, new", [
+    ({"ai_search": "yoga"}, {"nlp_keyword_search": "yoga"}),
+    ({"filters": {"ai_search": "yoga"}}, {"nlp_keyword_search": "yoga"}),
+    ({"sort_by": "number_of_followers"}, {"sort_by": "followers_count"}),
+    ({"sort_by": "engagement_rate"}, {"sort_by": "engagement_percent"}),
+    ({"filters": {"number_of_followers": {"gte": 5}}}, {"filters": {"followers_count": {"min": 5}}}),
+    ({"filters": {"number_of_subscribers": {"min": 5}}}, {"filters": {"followers_count": {"min": 5}}}),
+    ({"filters": {"streams_live": True}}, {"filters": {"has_live_videos": True}}),
+    (
+        {"filters": {"subscriber_growth": {"growth_percentage": 5, "time_range_months": 3}}},
+        {"filters": {"follower_growth": {"growth_percent": 5, "time_range_months": 3}}},
+    ),
+    (
+        {"filters": {"audience": {"credibility": "high", "language": [{"language_abbr": "en", "min_pct": 30}]}}},
+        {"filters": {"audience": {"credibility": "best", "language": [{"language_code": "en", "min_percent": 30}]}}},
+    ),
+    ({"filters": {"brands": None}}, {"filters": {}}),
+])
+def test_discovery_reads_the_v1_names_of_an_earlier_schema(monkeypatch, old, new):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    call("discover_creators", {"platform": "youtube", **old})
+    call("discover_creators", {"platform": "youtube", **new})
+    assert fake.calls[0] == fake.calls[1]
+    body = fake.calls[1][3]
+    assert "ai_search" not in body["filters"]
+    assert body.get("nlp_keyword_search") == new.get("nlp_keyword_search")
+    assert body["filters"] == new.get("filters", {})
+
+
+def test_similar_creators_reads_username_as_handle(monkeypatch):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    call("find_similar_creators", {"platform": "twitter", "filter_key": "username", "filter_value": "nasa"})
+    assert fake.calls[0][3]["filter_key"] == "handle"
+
+
+def test_discovery_schemas_publish_only_the_v2_names():
+    from influencers_club_mcp import server
+
+    tools = {t.name: json.dumps(t.inputSchema) for t in asyncio.run(server.mcp.list_tools())}
+    for name in ("discover_creators", "find_similar_creators"):
+        assert '"followers_count"' in tools[name]
+        for old in ("ai_search", "number_of_followers", "engagement_rate", "min_pct", "username", '"brands"'):
+            assert old not in tools[name]
+
+
+def test_a_filter_v2_removed_is_refused_by_name(monkeypatch):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    with pytest.raises(Exception, match="brands"):
+        call("discover_creators", {"platform": "instagram", "filters": {"brands": ["Nike"]}})
+    assert fake.calls == []
+
+
+def test_audience_sub_interests_are_sent_with_their_level(monkeypatch):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    interests = [{"name": "Sports", "min_percent": 20, "sub_interests": [{"name": "Running", "level": "high"}]}]
+    call("discover_creators", {"platform": "instagram", "filters": {"audience": {"interests": interests}}})
+    assert fake.calls[0][3]["filters"]["audience"]["interests"] == interests
+    interests[0]["sub_interests"] = [{"name": "Running"}]
+    with pytest.raises(Exception, match="level"):
+        call("discover_creators", {"platform": "instagram", "filters": {"audience": {"interests": interests}}})
+
+
+def test_the_brand_lookup_tools_are_gone():
+    from influencers_club_mcp import server
+
+    names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+    assert [n for n in names if "brand" in n] == []
+    assert {n for n in names if n.startswith("get_audience_")} == {"get_audience_interests", "get_audience_locations"}
+
+
+def test_discover_to_file_pages_until_the_api_has_no_more(monkeypatch, tmp_path):
+    from influencers_club_mcp import server
+
+    def page(handle, has_more):
+        creator = {"user_id": "1", "profile": {"handle": handle, "followers_count": 7}}
+        return {"result": [creator], "meta": {"page": {"total": 51, "has_more": has_more}}}
+
+    fake = FakeClient(page("ana", True), page("bo", False))
+    monkeypatch.setattr(server, "client", fake)
+    monkeypatch.setattr(server, "_export_write_dir", lambda: tmp_path)
+    out = json.loads(call("discover_creators_to_file", {"platform": "tiktok", "pages": 5, "filename": "t"})[0].text)
+    assert [c[3]["paging"]["offset"] for c in fake.calls] == [0, 50]
+    assert (out["total_creators_exported"], out["total_available"], out["pages_fetched"]) == (2, 51, 2)
+    lines = (tmp_path / "t.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert lines == ["handle,followers_count,user_id", "ana,7,1", "bo,7,1"]
 
 
 def test_tools_still_reject_bad_input_before_any_request(monkeypatch):
@@ -618,6 +709,16 @@ def test_cancelled_download_leaves_no_partial_file(tmp_path):
 
     asyncio.run(cancel_mid_download())
     assert not target.exists()
+
+
+def test_api_error_names_every_bad_field():
+    body = {
+        "error": "2 fields are invalid; see field_errors.", "error_code": "invalid_input",
+        "field_errors": {"filters": ["topics is not available."], "sort.sort_by": ["nope"]},
+    }
+    resp = httpx.Response(400, json=body, request=httpx.Request("POST", "http://t"))
+    message = InfluencersApiClient()._handle_error(httpx.HTTPStatusError("boom", request=resp.request, response=resp)).message
+    assert "topics is not available." in message and "sort.sort_by" in message
 
 
 def test_api_error_keeps_the_error_code():
