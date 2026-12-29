@@ -442,6 +442,73 @@ def test_discover_to_file_pages_until_the_api_has_no_more(monkeypatch, tmp_path)
     assert lines == ["handle,followers_count,user_id", "ana,7,1", "bo,7,1"]
 
 
+def test_similar_creators_leave_out_the_keywords_of_an_earlier_schema(monkeypatch):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    filters = {"ai_search": "yoga", "followers": {"min": 5}}
+    call("find_similar_creators", {"platform": "instagram", "filter_value": "nike", "filters": filters})
+    assert fake.calls[0][3]["filters"] == {"followers_count": {"min": 5}}
+
+
+def test_blank_keywords_are_refused_before_any_request(monkeypatch, tmp_path):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    monkeypatch.setattr(server, "_export_write_dir", lambda: tmp_path)
+    for tool, args in (
+        ("discover_creators", {"nlp_keyword_search": "   "}),
+        ("discover_creators", {"filters": {"ai_search": " "}}),
+        ("discover_creators_to_file", {"nlp_keyword_search": "\t"}),
+    ):
+        out = json.loads(call(tool, {"platform": "instagram", **args})[0].text)
+        assert out["error"] is True and "blank" in out["message"]
+    assert fake.calls == []
+    call("discover_creators", {"platform": "instagram", "nlp_keyword_search": "  yoga "})
+    call("discover_creators", {"platform": "instagram", "nlp_keyword_search": ""})
+    assert [c[3].get("nlp_keyword_search") for c in fake.calls] == ["yoga", None]
+
+
+def test_tool_schemas_hold_no_number_enum_and_no_const():
+    """Some clients refuse a whole tool list over either one."""
+    from influencers_club_mcp import server
+
+    def refused(node):
+        if isinstance(node, dict):
+            if "const" in node or any(not isinstance(v, str) for v in node.get("enum", [])):
+                return True
+            node = list(node.values())
+        return isinstance(node, list) and any(refused(v) for v in node)
+
+    assert [t.name for t in asyncio.run(server.mcp.list_tools()) if refused(t.inputSchema)] == []
+
+
+@pytest.mark.parametrize("sent, read", [
+    ({"last_post": 90}, {"last_post": 90}),
+    ({"last_post": "90"}, {"last_post": 90}),
+    ({"last_active": " Any "}, {"last_active": "any"}),
+    ({"follower_growth": {"time_range_months": "6"}}, {"follower_growth": {"time_range_months": 6}}),
+    ({"audience": {"location": [{"name": "Spain", "type": "country"}]}}, None),
+    ({"last_post": 100}, "must be one of: 90, 365, any"),
+    ({"most_recent_stream_date": "soon"}, "must be one of: 30, 60, 90, any"),
+    ({"follower_growth": {"time_range_months": 5}}, "must be one of: 3, 6, 9, 12"),
+])
+def test_filters_with_fixed_values_are_checked_here_and_sent_as_the_api_takes_them(monkeypatch, sent, read):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    if isinstance(read, str):
+        with pytest.raises(Exception, match=read):
+            call("discover_creators", {"platform": "instagram", "filters": sent})
+        assert fake.calls == []
+    else:
+        call("discover_creators", {"platform": "instagram", "filters": sent})
+        assert fake.calls[0][3]["filters"] == (read or sent)
+
+
 def test_tools_still_reject_bad_input_before_any_request(monkeypatch):
     from influencers_club_mcp import server
 

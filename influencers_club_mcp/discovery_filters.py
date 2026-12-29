@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 __all__ = ["DiscoveryFilters", "coerce_filters", "renamed_values"]
@@ -41,6 +41,21 @@ _V2_BY_V1 = {
 def renamed_values(v2_by_v1: dict[str, str]) -> BeforeValidator:
     """Read a value under its API v1 spelling too."""
     return BeforeValidator(lambda v: v2_by_v1.get(v, v) if isinstance(v, str) else v)
+
+
+def _one_of(*allowed: Any) -> AfterValidator:
+    """Check a plain field against its values. The description names them; they are not published
+    as an enum, because some clients refuse a tool list whose schema holds an enum of numbers."""
+
+    def check(v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip().lower()
+            v = int(v) if v.isdigit() else v  # the API takes the number, not its text
+        if v is not None and v not in allowed:
+            raise ValueError(f"must be one of: {', '.join(map(str, allowed))}")
+        return v
+
+    return AfterValidator(check)
 
 
 class _Base(BaseModel):
@@ -102,7 +117,7 @@ class Range(_Base):
 
 class Growth(_Base):
     growth_percent: Optional[float] = None
-    time_range_months: Optional[Literal[3, 6, 9, 12]] = None
+    time_range_months: Annotated[Optional[int], _one_of(3, 6, 9, 12)] = Field(default=None, description="3, 6, 9 or 12")
 
 
 class _Share(_Base):
@@ -115,7 +130,7 @@ class AudienceGender(_Share):
 
 class AudienceLocation(_Share):
     name: Optional[str] = Field(default=None, description="A country from get_audience_locations")
-    type: Optional[Literal["country"]] = None
+    type: Optional[str] = Field(default=None, description="Only country")
 
 
 class AudienceAge(_Share):
@@ -219,12 +234,24 @@ class DiscoveryFilters(_Base):
     subscription_price: Optional[Range] = Field(default=None, description="USD per month. OnlyFans")
 
     # Recent activity: within this many days, or "any"
-    last_post: Optional[Literal["any", 90, 365]] = Field(default=None, description="Instagram, TikTok, Twitter")
-    last_upload_long_video: Optional[Literal["any", 90, 365]] = Field(default=None, description="YouTube")
-    last_upload_short_video: Optional[Literal["any", 90, 365]] = Field(default=None, description="YouTube")
-    last_stream_upload: Optional[Literal["any", 90, 180, 365]] = Field(default=None, description="YouTube")
-    most_recent_stream_date: Optional[Literal["any", 30, 60, 90]] = Field(default=None, description="Twitch")
-    last_active: Optional[Literal["any", 90, 365]] = Field(default=None, description="OnlyFans")
+    last_post: Annotated[Optional[int | str], _one_of(90, 365, "any")] = Field(
+        default=None, description="Days: 90, 365 or any. Instagram, TikTok, Twitter"
+    )
+    last_upload_long_video: Annotated[Optional[int | str], _one_of(90, 365, "any")] = Field(
+        default=None, description="Days: 90, 365 or any. YouTube"
+    )
+    last_upload_short_video: Annotated[Optional[int | str], _one_of(90, 365, "any")] = Field(
+        default=None, description="Days: 90, 365 or any. YouTube"
+    )
+    last_stream_upload: Annotated[Optional[int | str], _one_of(90, 180, 365, "any")] = Field(
+        default=None, description="Days: 90, 180, 365 or any. YouTube"
+    )
+    most_recent_stream_date: Annotated[Optional[int | str], _one_of(30, 60, 90, "any")] = Field(
+        default=None, description="Days: 30, 60, 90 or any. Twitch"
+    )
+    last_active: Annotated[Optional[int | str], _one_of(90, 365, "any")] = Field(
+        default=None, description="Days: 90, 365 or any. OnlyFans"
+    )
 
     # Keywords / content matching
     keywords_in_bio: Optional[list[str]] = Field(default=None, description="Instagram, TikTok, Twitter")

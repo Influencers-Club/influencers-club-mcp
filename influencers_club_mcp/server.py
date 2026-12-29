@@ -439,6 +439,18 @@ def _validate_handle(handle: str) -> str:
     return h
 
 
+def _take_keywords(filters: dict[str, Any], nlp_keyword_search: Optional[str]) -> Optional[str]:
+    """The keyword search of a call, taken out of the filters: an earlier tool schema has it there, as
+    ai_search. A blank one is refused: the API reads it as no keywords and runs the whole search."""
+    keywords = nlp_keyword_search or filters.get("ai_search")
+    filters.pop("ai_search", None)
+    if not keywords:
+        return None
+    if not keywords.strip():
+        raise ValueError("nlp_keyword_search is blank: send search terms or leave it out")
+    return keywords.strip()
+
+
 def _dump_json(obj: Any) -> str:
     """Compact JSON with non-ASCII text as it is, so a large result spends its characters
     on data rather than on indentation and escape sequences (escaped, a 120-character
@@ -595,12 +607,12 @@ async def discover_creators(
     try:
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
         f = coerce_filters(filters)
-        ai_search = f.pop("ai_search", None)  # an earlier tool schema also has it among the filters
+        nlp_keyword_search = _take_keywords(f, nlp_keyword_search)
         await _check_exclusion_lists(f, platform)
 
         result = await client.discovery.search(
             platform, f, page=page, limit=limit, sort_by=sort_by, sort_order=sort_order,
-            nlp_keyword_search=nlp_keyword_search or ai_search, has_email=has_email,
+            nlp_keyword_search=nlp_keyword_search, has_email=has_email,
         )
         return json.dumps(result, indent=2)
     except Exception as e:
@@ -632,8 +644,7 @@ async def discover_creators_to_file(
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
         total_pages = min(pages, MAX_EXPORT_PAGES)
         f = coerce_filters(filters)
-        ai_search = f.pop("ai_search", None)  # an earlier tool schema also has it among the filters
-        nlp_keyword_search = nlp_keyword_search or ai_search
+        nlp_keyword_search = _take_keywords(f, nlp_keyword_search)
         await _check_exclusion_lists(f, platform)
 
         # Ensure output directory exists
@@ -708,6 +719,7 @@ async def find_similar_creators(
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
         filter_value = _validate_handle(filter_value)
         f = coerce_filters(filters)
+        f.pop("ai_search", None)  # of an earlier tool schema; API v2 has no keyword search for similar creators
         await _check_exclusion_lists(f, platform)
 
         result = await client.discovery.similar(
