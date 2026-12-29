@@ -1202,7 +1202,7 @@ async def connected_socials(
         return json.dumps(result, indent=2)
     except Exception as e:
         if isinstance(e, ApiError) and e.code == "creator_not_found":
-            e.message += " Only indexed creators are covered here; enrich_by_handle looks profiles up live."
+            e.message += " enrich_by_handle_raw looks profiles up live."
         return _error_response(e)
 
 

@@ -639,4 +639,4 @@ def test_socials_not_found_points_to_the_live_lookup(monkeypatch, code, points_t
     monkeypatch.setattr(server, "client", Refusing())
     result = str(asyncio.run(server.connected_socials(platform="instagram", handle="nike")))
     assert "No creator found." in result
-    assert ("enrich_by_handle" in result) is points_to_enrichment
+    assert ("enrich_by_handle_raw" in result) is points_to_enrichment
