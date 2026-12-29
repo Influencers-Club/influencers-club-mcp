@@ -627,8 +627,8 @@ def test_api_error_keeps_the_error_code():
 
 
 @pytest.mark.parametrize("code, points_to_enrichment", [("creator_not_found", True), ("no_connected_socials", False)])
-def test_socials_not_found_points_to_the_live_lookup(monkeypatch, code, points_to_enrichment):
-    """Socials only reads the database, so a creator missing from it can still be found live."""
+def test_socials_not_found_points_to_enrich_by_handle_raw(monkeypatch, code, points_to_enrichment):
+    """A creator missing from the socials data may still be found by enrich_by_handle_raw."""
     from influencers_club_mcp import server
     from influencers_club_mcp.api_client import ApiError
 
