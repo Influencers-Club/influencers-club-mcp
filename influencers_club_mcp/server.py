@@ -225,6 +225,11 @@ if HTTP_MODE:
 # stdio-only, so their sections are appended only for stdio. Keep wording descriptive (what tools do), not behavioral.
 _INSTRUCTIONS_CORE = (
     "MCP server for the Influencers Club API: creator discovery, enrichment, and content analytics.\n\n"
+    "Pasted links and usernames: a profile link, an @username or a username on its own is enough to "
+    "look a creator up. enrich_by_handle_raw is the cheapest first look (0.03 credits). The same "
+    "username can be a different person on another platform, and the follower count helps tell them apart. "
+    "Several usernames in one message are looked up one by one. get_post_details opens a post, reel or "
+    "video link.\n\n"
     "Errors: tool errors are JSON with a message field; if an error includes a user_message, "
     "that text is written for the end user. On limit/quota errors, further calls will keep "
     "failing until the limit resets.\n\n"
@@ -614,7 +619,7 @@ async def discover_creators(
     limit: Annotated[int, Field(description="Results per page (1-50)", ge=1, le=50)] = 20,
     sort_by: Annotated[str, Field(description="Sort field: relevancy, engagement_rate, number_of_followers, growth_rate. Can be combined with ai_search. growth_rate only on instagram/tiktok/youtube. number_of_followers not on onlyfans. relevancy only supports desc")] = "relevancy",
     sort_order: Annotated[str, Field(description="Sort direction: asc or desc (relevancy only supports desc)")] = "desc",
-    ai_search: Annotated[Optional[str], Field(description="AI-powered semantic search for niche/topic queries (3-150 chars). Short queries work best (e.g., 'fitness', 'retro gaming'). For topical searches keep sort_by=relevancy and constrain size with the number_of_followers filter — sorting by followers ranks the biggest matches, not the most relevant.")] = None,
+    ai_search: Annotated[Optional[str], Field(description="AI-powered semantic search for niche/topic queries (3-150 chars). Short queries work best (e.g., 'fitness', 'retro gaming'). It matches topics, not numbers: follower, engagement and view ranges belong in filters. For topical searches keep sort_by=relevancy and constrain size with the number_of_followers filter — sorting by followers ranks the biggest matches, not the most relevant.")] = None,
     filters: Annotated[Optional[DiscoveryFilters], Field(description="Structured filters — every legal filter is a property of this object. Some fields apply only to certain platforms.")] = None,
     has_email: Annotated[Optional[bool], Field(description=_HAS_EMAIL_DESC)] = None,
 ) -> str:
@@ -1196,6 +1201,8 @@ async def connected_socials(
         result = await client.enrichment.connected_socials(platform, handle)
         return json.dumps(result, indent=2)
     except Exception as e:
+        if isinstance(e, ApiError) and e.code == "creator_not_found":
+            e.message += " Only indexed creators are covered here; enrich_by_handle looks profiles up live."
         return _error_response(e)
 
 
@@ -1371,8 +1378,9 @@ async def enrich_by_handle_analytics(
     name="enrich_by_handle_raw",
     annotations={"title": "Enrich by Handle (Raw)", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True},
     description=(
-        "Enrich ONE creator by handle (platform basics as the source reports them: bio, follower and post "
-        "counts, verification, recent post data). Costs 0.03 credits — the cheapest tier. Supports linkedin. "
+        "Look up ONE creator from a pasted profile link, an @username or a username on its own (platform "
+        "basics as the source reports them: bio, follower and post counts, verification, recent post "
+        "data). Costs 0.03 credits — the cheapest tier. Supports linkedin. "
         "Richer tiers: enrich_by_handle_profile (identity and contact, 0.2 credits), enrich_by_handle_analytics "
         "(performance and audience, 0.8 credits), enrich_by_handle (everything, 1 credit)."
         + _bulk_enrich_hint("handles")
@@ -1380,7 +1388,7 @@ async def enrich_by_handle_analytics(
 )
 async def enrich_by_handle_raw(
     handle: Annotated[str, Field(description="Creator's username, profile URL, or YouTube channel ID")],
-    platform: Annotated[str, Field(description="Platform to look up")],
+    platform: Annotated[str, Field(description="Platform to look up. A profile link already names it; for a username on its own, instagram is the usual starting point. The same username can be a different person on another platform, and the follower count helps tell them apart.")],
 ) -> str:
     """Enrich ONE creator by handle (basic data, 0.03 cr; supports linkedin)."""
     try:
@@ -1813,7 +1821,7 @@ async def get_creator_posts(
 )
 async def get_post_details(
     platform: Annotated[str, Field(description="Platform (instagram, tiktok, or youtube)")],
-    post_id: Annotated[str, Field(description="Platform-specific post/video ID (NOT a URL)")],
+    post_id: Annotated[str, Field(description="Post or video ID, or the post's full link")],
     content_type: Annotated[str, Field(description="Type of content: data (post info), comments, transcript, audio (no audio for YouTube)")] = "data",
     pagination_token: Annotated[Optional[str], Field(description="Pass the 'next_token' value from the previous response to page through comments")] = None,
 ) -> str:
