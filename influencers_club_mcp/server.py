@@ -14,6 +14,7 @@ import ntpath
 import os
 import posixpath
 import re
+import sys
 import time as _time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -578,14 +579,16 @@ async def _check_exclusion_lists(filters: dict, platform: str) -> None:
 
 
 def _error_response(e: Exception) -> str:
+    """The JSON error a tool returns. Call it from the tool itself: its caller's name is logged."""
+    tool = sys._getframe(1).f_code.co_name
     if isinstance(e, ApiError):
         if e.status == 0 or e.status >= 500:  # 4xx is the caller's to fix
             # No message or traceback: both can quote the request and the API's reply.
-            logger.error("API call failed: status=%s cause=%s", e.status, type(e.__cause__).__name__)
+            logger.error("API call failed in %s: status=%s cause=%s", tool, e.status, type(e.__cause__).__name__)
         return json.dumps({"error": True, "status": e.status, "message": e.message, "retryable": e.retryable})
     if isinstance(e, ValueError):
         return json.dumps({"error": True, "message": str(e)})
-    logger.error("Unexpected error in a tool", exc_info=e)
+    logger.error("Unexpected error in %s", tool, exc_info=e)
     return json.dumps({"error": True, "message": f"Unexpected error: {type(e).__name__}: {e}"})
 
 

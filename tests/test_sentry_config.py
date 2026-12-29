@@ -1,5 +1,8 @@
 import json
 import logging
+import os
+import subprocess
+import sys
 
 import pytest
 import sentry_sdk
@@ -36,6 +39,22 @@ def test_off_without_a_dsn(monkeypatch):
     sentry_config.configure_sentry()
 
 
+@pytest.mark.parametrize("transport, starts", [("stdio", False), ("http", True)])
+def test_only_the_hosted_server_starts_sentry(transport, starts):
+    # A fresh process: the transport is read once, when server.py is imported.
+    code = (
+        "import importlib.metadata as m, sentry_sdk\n"
+        "m.version = lambda _name: '1.2.3'\n"
+        "import influencers_club_mcp.server\n"
+        "print(sentry_sdk.get_client().is_active())"
+    )
+    env = {**os.environ, "MCP_TRANSPORT": transport, "SENTRY_DSN": "https://key@example.invalid/1"}
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.stdout.strip() == str(starts), result.stderr
+
+
 def test_unexpected_tool_error_is_reported_without_local_data(events):
     logging.getLogger("influencers_club_mcp.api_client").warning("params=%s", HANDLE)
     try:
@@ -52,9 +71,12 @@ def test_unexpected_tool_error_is_reported_without_local_data(events):
 
 
 def test_api_failures_are_reported_without_their_message(events):
-    server._error_response(ApiError(503, f"body quoting {HANDLE}"))
+    def check_credits():
+        server._error_response(ApiError(503, f"body quoting {HANDLE}"))
+
+    check_credits()
     [event] = events
-    assert "status=503" in event["logentry"]["formatted"]
+    assert event["logentry"]["formatted"] == "API call failed in check_credits: status=503 cause=NoneType"
     assert HANDLE not in json.dumps(event, default=str)
 
 
