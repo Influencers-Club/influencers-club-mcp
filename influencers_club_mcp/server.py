@@ -43,6 +43,7 @@ from .enrich_results import (
     validate_sections,
 )
 from .log_config import configure_logging
+from .sentry_config import configure_sentry
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +169,8 @@ LOG_LEVEL = configure_logging()
 # Used to (a) configure DNS-rebinding/Origin protection, (b) gate localhost-only
 # tools that don't make sense on shared infra.
 HTTP_MODE = os.environ.get("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
+if HTTP_MODE:
+    configure_sentry()
 
 # Comma-separated lists, e.g. ALLOWED_ORIGINS="https://claude.ai,https://claude.com"
 def _split_csv(name: str) -> list[str]:
@@ -576,9 +579,13 @@ async def _check_exclusion_lists(filters: dict, platform: str) -> None:
 
 def _error_response(e: Exception) -> str:
     if isinstance(e, ApiError):
+        if e.status == 0 or e.status >= 500:  # 4xx is the caller's to fix
+            # No message or traceback: both can quote the request and the API's reply.
+            logger.error("API call failed: status=%s cause=%s", e.status, type(e.__cause__).__name__)
         return json.dumps({"error": True, "status": e.status, "message": e.message, "retryable": e.retryable})
     if isinstance(e, ValueError):
         return json.dumps({"error": True, "message": str(e)})
+    logger.error("Unexpected error in a tool", exc_info=e)
     return json.dumps({"error": True, "message": f"Unexpected error: {type(e).__name__}: {e}"})
 
 
