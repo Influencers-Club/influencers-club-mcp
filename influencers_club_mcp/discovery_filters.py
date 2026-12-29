@@ -49,8 +49,19 @@ class _Base(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _read_v1_names(cls, data: Any) -> Any:
-        """Null fields are dropped: one asks for nothing, so one that v2 removed is no error."""
-        return {_V2_BY_V1.get(k, k): v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+        """Null fields are dropped: one asks for nothing, so one that v2 removed is no error.
+        A field sent under both names must carry one value: the later one would win unseen."""
+        if not isinstance(data, dict):
+            return data
+        out: dict[str, Any] = {}
+        for key, value in data.items():
+            name = _V2_BY_V1.get(key, key)
+            if value is None:
+                continue
+            if name in out and out[name] != value:
+                raise ValueError(f"'{name}' was sent twice with different values, once as '{key}'; send it once")
+            out[name] = value
+        return out
 
 
 # Common range sub-key aliases → the API's canonical {min, max}. Folded in before

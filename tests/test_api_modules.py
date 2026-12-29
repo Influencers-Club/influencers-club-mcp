@@ -399,6 +399,32 @@ def test_the_brand_lookup_tools_are_gone():
     assert {n for n in names if n.startswith("get_audience_")} == {"get_audience_interests", "get_audience_locations"}
 
 
+def test_a_filter_sent_under_both_names_must_carry_one_value(monkeypatch):
+    from influencers_club_mcp import server
+
+    fake = FakeClient()
+    monkeypatch.setattr(server, "client", fake)
+    both = {"followers_count": {"min": 1000, "max": 5000}, "number_of_followers": {"min": 1000}}
+    for filters in (both, dict(reversed(both.items()))):
+        with pytest.raises(Exception, match="'followers_count' was sent twice"):
+            call("discover_creators", {"platform": "instagram", "filters": filters})
+    assert fake.calls == []
+    call("discover_creators", {"platform": "instagram", "filters": {"followers_count": {"min": 5}, "followers": {"min": 5}}})
+    assert fake.calls[0][3]["filters"] == {"followers_count": {"min": 5}}
+
+
+def test_discover_to_file_reads_the_keywords_of_an_earlier_schema(monkeypatch, tmp_path):
+    from influencers_club_mcp import server
+
+    page = {"result": [], "meta": {"page": {"total": 0, "has_more": False}}}
+    fake = FakeClient(page, page)
+    monkeypatch.setattr(server, "client", fake)
+    monkeypatch.setattr(server, "_export_write_dir", lambda: tmp_path)
+    call("discover_creators_to_file", {"platform": "tiktok", "filters": {"ai_search": "yoga"}})
+    call("discover_creators_to_file", {"platform": "tiktok", "nlp_keyword_search": "yoga", "filters": {"ai_search": "old"}})
+    assert [(c[3].get("nlp_keyword_search"), c[3]["filters"]) for c in fake.calls] == [("yoga", {}), ("yoga", {})]
+
+
 def test_discover_to_file_pages_until_the_api_has_no_more(monkeypatch, tmp_path):
     from influencers_club_mcp import server
 

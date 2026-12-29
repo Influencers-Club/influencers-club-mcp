@@ -632,6 +632,8 @@ async def discover_creators_to_file(
         platform = _validate_platform(platform, DISCOVERY_PLATFORMS)
         total_pages = min(pages, MAX_EXPORT_PAGES)
         f = coerce_filters(filters)
+        ai_search = f.pop("ai_search", None)  # an earlier tool schema also has it among the filters
+        nlp_keyword_search = nlp_keyword_search or ai_search
         await _check_exclusion_lists(f, platform)
 
         # Ensure output directory exists
