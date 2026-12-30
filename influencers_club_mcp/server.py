@@ -23,6 +23,7 @@ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import TransportSecuritySettings
 from mcp.server.lowlevel.server import request_ctx
+from mcp.types import CallToolResult, TextContent
 from pydantic import BeforeValidator, Field
 
 from .api_client import ApiError, InfluencersApiClient
@@ -269,7 +270,8 @@ class _FastMCP(FastMCP):
     """
 
     def tool(self, *args, structured_output: bool | None = False, **kwargs):
-        # Every tool returns a JSON string. Left to infer, the SDK wraps it a second
+        # Every tool returns a JSON string (a failed call: an error result that carries
+        # one, see _error_response). Left to infer, the SDK wraps it a second
         # time as structuredContent {"result": text}, and Claude Code shows the model
         # that form: the same JSON escaped inside a string (+12% characters, measured
         # on an analytics result) and every result sent twice on the wire.
@@ -574,12 +576,17 @@ async def _check_exclusion_lists(filters: dict, platform: str) -> None:
 
 
 
-def _error_response(e: Exception) -> str:
+def _error_response(e: Exception) -> CallToolResult:
+    """The JSON error body of a failed call, marked as an error for the client."""
     if isinstance(e, ApiError):
-        return json.dumps({"error": True, "status": e.status, "message": e.message, "retryable": e.retryable})
-    if isinstance(e, ValueError):
-        return json.dumps({"error": True, "message": str(e)})
-    return json.dumps({"error": True, "message": f"Unexpected error: {type(e).__name__}: {e}"})
+        body: dict[str, Any] = {"error": True, "status": e.status, "message": e.message, "retryable": e.retryable}
+        if e.retry_after is not None:
+            body["retry_after"] = e.retry_after
+    elif isinstance(e, ValueError):
+        body = {"error": True, "message": str(e)}
+    else:
+        body = {"error": True, "message": f"Unexpected error: {type(e).__name__}: {e}"}
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(body))], isError=True)
 
 
 def _get_mcp_client_name() -> str:

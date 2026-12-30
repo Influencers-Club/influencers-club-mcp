@@ -120,7 +120,7 @@ CREATOR_HAS_KEYS = frozenset({
 
 class DiscoveryFilters(_Base):
     """Every legal discovery filter. Some fields only apply to certain platforms
-    (e.g. number_of_subscribers/topics → YouTube, tweets → Twitter/X, games_played →
+    (e.g. number_of_subscribers/topics → YouTube, tweets_count → Twitter/X, games_played →
     Twitch, reels/posts → Instagram); the API ignores filters that don't apply."""
 
     # Profile
@@ -150,7 +150,6 @@ class DiscoveryFilters(_Base):
     average_views: Optional[Range] = None
     average_video_downloads: Optional[Range] = None
     average_views_on_long_videos: Optional[Range] = None
-    median_views_long: Optional[Range] = None
     average_views_on_shorts: Optional[Range] = None
     average_views_for_reels: Optional[Range] = None
     average_stream_views: Optional[Range] = None
@@ -164,7 +163,6 @@ class DiscoveryFilters(_Base):
     number_of_posts: Optional[Range] = None
     number_of_photos: Optional[Range] = None
     number_of_likes: Optional[Range] = None
-    number_of_tweets: Optional[Range] = None
     tweets_count: Optional[Range] = None
     shorts_percentage: Optional[Range] = None
     reels_percent: Optional[Range] = None
@@ -188,7 +186,6 @@ class DiscoveryFilters(_Base):
     keywords_not_in_tweets: Optional[list[str]] = None
     video_description: Optional[list[str]] = None
     not_video_description: Optional[list[str]] = None
-    tweets: Optional[list[str]] = None
     hashtags: Optional[list[str]] = None
     not_hashtags: Optional[list[str]] = None
     topics: Optional[list[str]] = None
@@ -206,7 +203,6 @@ class DiscoveryFilters(_Base):
     has_shorts: Optional[bool] = None
     has_podcast: Optional[bool] = None
     has_videos: Optional[bool] = None
-    has_live_videos: Optional[bool] = None
     has_live_streams: Optional[bool] = None
     has_community_posts: Optional[bool] = None
     has_free_account: Optional[bool] = None
