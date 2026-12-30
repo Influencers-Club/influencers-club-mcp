@@ -47,6 +47,11 @@ jobs:
           role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
           aws-region:     ${{ secrets.AWS_REGION }}
 
+      - name: Add the internal OpenTelemetry wheel
+        env:
+          CODEARTIFACT_DOMAIN_OWNER: ${{ secrets.CODEARTIFACT_DOMAIN_OWNER }}
+        run: bash scripts/vendor_ic_otel.sh
+
       - name: Generate deployment package
         run: zip -r deploy_package_${{ github.sha }}.zip . -x '*.git*'
 

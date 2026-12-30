@@ -9,6 +9,8 @@ build/
 .env
 .venv/
 venv/
+# Internal wheels, pulled at deploy time (this repo is public)
+vendor/
 # Uploaded files (keep folder structure, ignore all data files)
 imports/*
 !imports/.gitkeep

@@ -44,6 +44,7 @@ from .enrich_results import (
     validate_sections,
 )
 from .log_config import configure_logging
+from .otel_config import instrument_app
 from .sentry_config import configure_sentry
 
 logger = logging.getLogger(__name__)
@@ -283,6 +284,7 @@ class _FastMCP(FastMCP):
         app = super().streamable_http_app()
         if self._token_verifier is not None:
             app.add_middleware(IntrospectionUnavailableMiddleware)
+        instrument_app(app)  # last, so it is outermost and also counts the 503s above
         return app
 
 
