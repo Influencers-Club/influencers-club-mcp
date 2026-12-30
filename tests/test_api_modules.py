@@ -624,3 +624,19 @@ def test_api_error_keeps_the_error_code():
     resp = httpx.Response(400, json={"error": "x", "error_code": "results_not_ready"}, request=httpx.Request("GET", "http://t"))
     err = InfluencersApiClient()._handle_error(httpx.HTTPStatusError("boom", request=resp.request, response=resp))
     assert (err.status, err.code) == (400, "results_not_ready")
+
+
+@pytest.mark.parametrize("code, points_to_enrichment", [("creator_not_found", True), ("no_connected_socials", False)])
+def test_socials_not_found_points_to_enrich_by_handle_raw(monkeypatch, code, points_to_enrichment):
+    """A creator missing from the socials data may still be found by enrich_by_handle_raw."""
+    from influencers_club_mcp import server
+    from influencers_club_mcp.api_client import ApiError
+
+    class Refusing(FakeClient):
+        async def post(self, path, body, timeout=None):
+            raise ApiError(400, "No creator found.", code=code)
+
+    monkeypatch.setattr(server, "client", Refusing())
+    result = str(asyncio.run(server.connected_socials(platform="instagram", handle="nike")))
+    assert "No creator found." in result
+    assert ("enrich_by_handle_raw" in result) is points_to_enrichment
