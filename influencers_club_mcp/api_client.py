@@ -305,6 +305,8 @@ class InfluencersApiClient:
                     code = str(body.get("error_code") or "")
                     msg = (body.get("message") or body.get("detail") or body.get("error")
                            or body.get("response_meta", {}).get("error_message"))
+                    if len(body.get("field_errors") or {}) > 1:  # API v2: msg only counts them
+                        msg = body["field_errors"]
                 if isinstance(msg, (list, dict)):
                     msg = _flatten_error(msg)
                 if not msg:

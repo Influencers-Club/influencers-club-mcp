@@ -13,9 +13,9 @@ UTF8_BOM = "\ufeff"
 # Preferred column order — these appear first in the CSV
 PREFERRED_ORDER = [
     # Discovery columns
-    "profile.username",
+    "profile.handle",
     "profile.full_name",
-    "profile.followers",
+    "profile.followers_count",
     "profile.engagement_percent",
     "user_id",
     "profile.picture",
@@ -33,8 +33,8 @@ PREFERRED_ORDER = [
 
 
 def _flatten(obj: dict[str, Any], prefix: str, *, list_as, scalar) -> dict[str, Any]:
-    """Flatten a nested dict into dot-notation keys, e.g. {"profile": {"username": "foo"}}
-    -> {"profile.username": "foo"}. ``list_as`` renders a list, ``scalar`` everything else."""
+    """Flatten a nested dict into dot-notation keys, e.g. {"profile": {"handle": "foo"}}
+    -> {"profile.handle": "foo"}. ``list_as`` renders a list, ``scalar`` everything else."""
     out: dict[str, Any] = {}
     for key, value in obj.items():
         full_key = f"{prefix}.{key}" if prefix else key

@@ -244,15 +244,12 @@ Team-shared blocklists of creator handles: one default list per platform plus an
 
 | Tool | Description | Cost |
 |---|---|---|
-| `get_languages` | Available languages for filtering | free |
-| `get_locations` | Available locations per platform | free |
-| `get_brands` | Available brand identifiers | free |
-| `get_youtube_topics` | Available YouTube topics | free |
-| `get_games` | Available Twitch games | free |
-| `get_audience_brand_categories` | Audience brand categories | free |
-| `get_audience_brand_names` | Audience brand names | free |
-| `get_audience_interests` | Audience interest categories | free |
-| `get_audience_locations` | Audience geographic locations | free |
+| `get_languages` | Language codes for the language filters | free |
+| `get_locations` | Creator locations per platform | free |
+| `get_youtube_topics` | YouTube topics and their sub-topics | free |
+| `get_games` | Twitch games | free |
+| `get_audience_interests` | Audience interests and their sub-interests | free |
+| `get_audience_locations` | Audience countries | free |
 
 ### Account
 
