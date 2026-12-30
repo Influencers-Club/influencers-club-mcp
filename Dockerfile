@@ -5,7 +5,7 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY influencers_club_mcp/ ./influencers_club_mcp/
 
-RUN pip install --no-cache-dir --target /app/deps .
+RUN pip install --no-cache-dir --target /app/deps ".[sentry]"
 
 FROM python:3.12-slim-bookworm
 

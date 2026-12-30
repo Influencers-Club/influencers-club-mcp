@@ -14,6 +14,7 @@ import ntpath
 import os
 import posixpath
 import re
+import sys
 import time as _time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +44,7 @@ from .enrich_results import (
     validate_sections,
 )
 from .log_config import configure_logging
+from .sentry_config import configure_sentry
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +170,8 @@ LOG_LEVEL = configure_logging()
 # Used to (a) configure DNS-rebinding/Origin protection, (b) gate localhost-only
 # tools that don't make sense on shared infra.
 HTTP_MODE = os.environ.get("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
+if HTTP_MODE:
+    configure_sentry()
 
 # Comma-separated lists, e.g. ALLOWED_ORIGINS="https://claude.ai,https://claude.com"
 def _split_csv(name: str) -> list[str]:
@@ -575,10 +579,16 @@ async def _check_exclusion_lists(filters: dict, platform: str) -> None:
 
 
 def _error_response(e: Exception) -> str:
+    """The JSON error a tool returns. Call it from the tool itself: its caller's name is logged."""
+    tool = sys._getframe(1).f_code.co_name
     if isinstance(e, ApiError):
+        if e.status == 0 or e.status >= 500:  # 4xx is the caller's to fix
+            # No message or traceback: both can quote the request and the API's reply.
+            logger.error("API call failed in %s: status=%s cause=%s", tool, e.status, type(e.__cause__).__name__)
         return json.dumps({"error": True, "status": e.status, "message": e.message, "retryable": e.retryable})
     if isinstance(e, ValueError):
         return json.dumps({"error": True, "message": str(e)})
+    logger.error("Unexpected error in %s", tool, exc_info=e)
     return json.dumps({"error": True, "message": f"Unexpected error: {type(e).__name__}: {e}"})
 
 

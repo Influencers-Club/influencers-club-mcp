@@ -33,6 +33,10 @@ dependencies = [
     "cachetools>=5.0,<8",
 ]
 
+[project.optional-dependencies]
+# Error reporting, for the hosted server only (see sentry_config.py).
+sentry = ["sentry-sdk>=3.1,<4"]
+
 [project.urls]
 Homepage = "https://github.com/Influencers-Club/influencers-club-mcp"
 Repository = "https://github.com/Influencers-Club/influencers-club-mcp"
@@ -44,7 +48,7 @@ influencers-club-mcp = "influencers_club_mcp:main"
 # Development-only groups (PEP 735); not part of the published package.
 # Install with: pip install -e . --group test
 [dependency-groups]
-test = ["pytest"]
+test = ["pytest", "sentry-sdk>=3.1,<4"]
 
 [build-system]
 requires = ["setuptools>=75.0"]
