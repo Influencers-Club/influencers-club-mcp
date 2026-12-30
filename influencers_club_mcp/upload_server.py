@@ -14,7 +14,7 @@ import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-from .csv_import import count_csv_rows, header_columns, to_single_column
+from .csv_import import count_csv_rows, normalize_csv
 
 def _is_docker() -> bool:
     """Detect if running inside a Docker container."""
@@ -305,11 +305,11 @@ function handleFile(file){
   reader.onload=e=>{
     let text=e.target.result;
     if(text.charCodeAt(0)===0xFEFF)text=text.slice(1);
-    const lines=text.trim().split('\\n').filter(l=>l.trim());
-    if(lines.length<2){showError('CSV must have a header and at least one data row');selectedFile=null;return}
-    const rows=lines.length-1;
+    // Only an empty file stops here: the server reads the CSV and answers with what is wrong.
+    const lines=text.split(/[\\r\\n]+/).filter(l=>l.trim());
+    if(!lines.length){showError('The file is empty');selectedFile=null;return}
     fileNameEl.textContent=file.name;
-    fileMeta.textContent=rows.toLocaleString()+' rows \\u00b7 '+formatSize(file.size);
+    fileMeta.textContent=lines.length.toLocaleString()+' lines \\u00b7 '+formatSize(file.size);
     fileInfo.classList.add('visible');
     uploadBtn.classList.add('visible');
   };
@@ -435,37 +435,13 @@ class UploadHandler(BaseHTTPRequestHandler):
 
             body = self.rfile.read(content_length)
 
-            # Validate UTF-8 text
+            # One handle/email column under its header, as create_batch_enrichment sends it
             try:
-                text = body.decode('utf-8-sig')  # utf-8-sig strips BOM automatically
-            except UnicodeDecodeError:
-                self._send_json(400, {'error': True, 'message': 'File is not valid UTF-8 text'})
-                return
-
-            lines = [line for line in text.strip().split('\n') if line.strip()]
-            if len(lines) < 2:
-                self._send_json(400, {'error': True, 'message': 'CSV must have a header and at least one data row'})
-                return
-
-            # Auto-detect column with emails/handles, fix header, strip to single column
-            try:
-                fixed = to_single_column(lines)
+                body, detected_type = normalize_csv(body)
             except ValueError as e:
                 self._send_json(400, {'error': True, 'message': str(e)})
                 return
-            header_fixed = fixed is not None
-            columns_stripped = False
-            if fixed:
-                new_lines, detected_type, col = fixed
-                if col is None:
-                    logger.info("Auto-fixed header: '%s' -> '%s'", header_columns(lines[0])[0], detected_type)
-                else:
-                    columns_stripped = True
-                    logger.info("Stripped to single column (col %s), header set to '%s'", col, detected_type)
-                lines = new_lines
-                body = '\n'.join(lines).encode('utf-8')
-
-            row_count = len(lines) - 1
+            row_count = body.count(b'\n')
 
             # Save file to imports directory
             imports = Path(IMPORTS_DIR)
@@ -490,15 +466,9 @@ class UploadHandler(BaseHTTPRequestHandler):
                 'rows': row_count,
                 'size_bytes': content_length,
                 'host_path': host_path,
+                'detected_type': detected_type,
                 'message': f'Uploaded {filename} with {row_count} rows',
             }
-            if header_fixed:
-                resp['header_fixed'] = True
-                resp['detected_type'] = detected_type
-                resp['message'] += f' (auto-detected as {detected_type}s)'
-            if columns_stripped:
-                resp['columns_stripped'] = True
-                resp['message'] += f' (extracted {detected_type} column from multi-column CSV)'
             self._send_json(200, resp)
 
         except Exception as e:
